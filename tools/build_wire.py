@@ -593,7 +593,6 @@ def corpus():
         bad(cid, F.encode_frame(TP(params)), TPE, note=note)
     badtp("tp-zmux-without-family", [{"id": "zmux_pipe_ack", "value": None}])
     badtp("tp-zmux-family-malformed", [{"id": "zmux_datagram_family", "raw": b"x"}])
-    badtp("tp-datagram-flows-retired-empty", [{"id": "zmux_datagram_flows", "raw": b""}])
     badtp("tp-datagram-flows-retired-nonempty", [{"id": "zmux_datagram_flows", "raw": b"x"}])
     badtp("tp-carrier-datagram-padding-nonempty", channel_params + [dict(padding_param, raw=b"x")])
     badtp("tp-carrier-datagram-padding-without-channel", channel_params[:2] + [padding_param])

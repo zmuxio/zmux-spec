@@ -215,8 +215,25 @@ def core_handshake():
     t.frames(0, SDATA(0, LOCAL_FIRST_PRE + b"hello", fin=True))
     out.append(t)
 
-    for name, extra in [("missing_datagram_family", {}),
-                        ("retired_datagram_parameter", {"zmux_datagram_flows": None})]:
+    for role in ("initiator", "responder"):
+        # The retired parameter came with an earlier datagram encoding:
+        # the peer is of the family, and neither end uses datagrams.
+        extra_tp = peer_ack(zmux_datagram_flows=None, max_datagram_frame_size=1200, zmux_carrier_datagrams=None)
+        del extra_tp["zmux_datagram_family"]
+        t = Trace(f"core.handshake.retired_datagram_parameter_{role}",
+                  "A peer with the retired datagram parameter is accepted without datagrams",
+                  [family, "EXTENSIONS.md#6.2"], local_role=role,
+                  overrides={"tp": {"max_datagram_frame_size": 1200, "zmux_carrier_datagrams": None}})
+        t.up(0, via="bootstrap")
+        local_tp_first(t)
+        t.send(0, [TP(tp_list(extra_tp)), PIPE_ACK((0, 0, 0))])
+        t.event("established", features=ACK_FEATURES)
+        t.send(0, [DATAGRAM(b"\x00hi!")])
+        t.event("datagram_dropped", count=1)
+        t.is_open()
+        out.append(t)
+
+    for name, extra in [("missing_datagram_family", {})]:
         for role in ("initiator", "responder"):
             extra_tp = peer_ack(**extra)
             del extra_tp["zmux_datagram_family"]

@@ -73,7 +73,7 @@ wire contract.
 
 | Checkpoint | Coverage |
 |---|---|
-| E1 | Family and retired-parameter rejection, opaque plain QMux in both roles, sequence widths and exhaustion, Flow and Context, reordering, cross-pipe and cross-channel deduplication, hold admission and expiry, sequence continuity across Resume |
+| E1 | Family rejection, a retired-parameter peer accepted without datagrams, opaque plain QMux in both roles, sequence widths and exhaustion, Flow and Context, reordering, cross-pipe and cross-channel deduplication, hold admission and expiry, sequence continuity across Resume |
 | E2 | Directional pipe eligibility, record or carrier channel fit, channel padding negotiation and frame boundaries |
 | E3 | Same sequence on distinct ACTIVE pipes, tier eligibility, and one copy before opening-frame confirmation |
 | E4 | Local expiry introduces no wire field, consumes no sequence before dispatch, and does not cause retransmission |
@@ -169,7 +169,7 @@ decoded value with the implementation's own encoder:
 | `max_record_size` below 16382; `initial_max_streams_*` above 2^60 | TRANSPORT_PARAMETER_ERROR |
 | Empty-value parameters with non-empty values, including `zmux_datagram_family` | TRANSPORT_PARAMETER_ERROR |
 | `zmux_carrier_datagram_padding` without its required companions (EXTENSIONS.md Section 6.8) | TRANSPORT_PARAMETER_ERROR |
-| `zmux_datagram_flows` with any value, or zmux evidence without the family parameter | TRANSPORT_PARAMETER_ERROR |
+| a non-empty `zmux_datagram_flows`, or zmux evidence without the family parameter or an empty `zmux_datagram_flows` | TRANSPORT_PARAMETER_ERROR |
 | `zmux_role` with an invalid role, a missing or extra nonce | TRANSPORT_PARAMETER_ERROR |
 | `zmux_preamble` without `reset_stream_at`, below 1, above `max_record_size` - 32 or above the sender's stream windows | TRANSPORT_PARAMETER_ERROR |
 | `zmux_multipath` malformed, or with a value whose length disagrees with Locator Length | TRANSPORT_PARAMETER_ERROR |

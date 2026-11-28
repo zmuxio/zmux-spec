@@ -661,10 +661,12 @@ EXTENSIONS.md before applying any application frame, including one in the
 same record.
 
 - A validated block containing `zmux_datagram_family` identifies the peer as
-  belonging to the same zmux family.
+  belonging to the same zmux family. So does one containing the retired
+  `zmux_datagram_flows`, with which datagrams are not in use (EXTENSIONS.md
+  Section 6.2).
 - A validated block containing no zmux evidence identifies a plain QMux peer
   (Section 13).
-- A block with any zmux evidence and no `zmux_datagram_family` identifies an
+- A block with any zmux evidence and neither parameter identifies an
   incompatible peer. The receiver MUST close with TRANSPORT_PARAMETER_ERROR.
 
 Only same-family peers use the zmux features below. Family identification

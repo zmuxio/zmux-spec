@@ -404,9 +404,14 @@ Datagram Data as opaque application bytes. Sections 6.3 to 6.5 and 6.8 to 6.10
 apply only between zmux endpoints.
 
 The `zmux_datagram_flows` parameter (0x0af391ed) is retired. Endpoints
-MUST NOT send it. A receiver MUST close the session with
-TRANSPORT_PARAMETER_ERROR if the parameter is present, regardless of its
-value (SPEC.md Section 5.5).
+MUST NOT send it. It identified an earlier Datagram Data format, which
+this one replaces. A receiver treats an empty `zmux_datagram_flows` as
+identifying the same family, in place of `zmux_datagram_family` (SPEC.md
+Section 5.5), and as a peer with which datagrams are not in use: the
+receiver MUST NOT send DATAGRAM frames to it, and it MUST discard any
+DATAGRAM it receives from it without interpreting the Datagram Data. The
+session is otherwise unaffected. A non-empty value, or a second instance,
+is a TRANSPORT_PARAMETER_ERROR.
 
 ### 6.3 Datagram Data
 

@@ -200,6 +200,13 @@ def decode_tps(buf):
             raise DecodeError(TPE, f"duplicate transport parameter 0x{num:x}")
         seen.add(num)
         meta = R.tp_by_id(num)
+        if meta is not None and meta["name"] == "zmux_datagram_flows":
+            # The retired parameter of the earlier Datagram Data format: the
+            # family without datagrams (EXTENSIONS.md Section 6.2).
+            if raw:
+                raise DecodeError(TPE, "non-empty zmux_datagram_flows")
+            out.append({"id": "zmux_datagram_flows", "value": None})
+            continue
         if meta is not None and meta["scope"] in ("prohibited", "zmux-retired"):
             raise DecodeError(TPE, f"unavailable transport parameter {meta['name']}")
         out.append(decode_tp_value(num, raw))
@@ -218,7 +225,7 @@ def tp_dict(params):
 def validate_tps(params, local_max_record_size=None):
     """Value and dependency checks from SPEC.md 5.2, EXTENSIONS.md, MULTIPATH.md 3."""
     d = tp_dict(params)
-    if "zmux_datagram_family" not in d and any(p["scope"] == "zmux" and p["name"] in d
+    if "zmux_datagram_family" not in d and "zmux_datagram_flows" not in d and any(p["scope"] == "zmux" and p["name"] in d
                                               for p in R.TRANSPORT_PARAMETERS):
         raise DecodeError(TPE, "zmux evidence without zmux_datagram_family")
     if "max_record_size" in d and d["max_record_size"] < R.LIMITS["default_max_record_size"]:
