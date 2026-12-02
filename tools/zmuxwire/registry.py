@@ -26,9 +26,11 @@ def allocation(kind, name, suffix=0):
 
 
 DATAGRAM_ACK_TYPE = allocation("frame", "DATAGRAM_ACK")
+PIPE_QUALITY_TYPE = allocation("frame", "PIPE_QUALITY")
 DATAGRAM_FAMILY_ID = allocation("transport_parameter", "zmux_datagram_family")
 DATAGRAM_ACK_MAX_SIZE = 8192
 DATAGRAM_ACK_MAX_RANGE_COUNT = 4090
+PIPE_QUALITY_MAX_SIZE = 8192
 
 PROTOCOL_NAME = "zmux"
 ALPN_DEFAULT = "qmux-02"
@@ -129,8 +131,11 @@ FRAME_TYPES = [
          gate=("zmux_datagram_family", "max_datagram_frame_size"), gate_all=True,
          spec="EXTENSIONS.md#6.10", ack_eliciting=False, retransmit="never"),
     dict(name="PIPE_ACK", first=0x0B2B3EEB, last=0x0B2B3EEB, kind="zmux",
-         gate=("zmux_multipath", "zmux_pipe_ack"), spec="MULTIPATH.md#6", ack_eliciting=False,
+         gate=("zmux_multipath", "zmux_pipe_ack"), spec="MULTIPATH.md#6.2", ack_eliciting=False,
          retransmit="never"),
+    dict(name="PIPE_QUALITY", first=PIPE_QUALITY_TYPE, last=PIPE_QUALITY_TYPE, kind="zmux",
+         gate="zmux_peer_quality", gate_requires_any=("zmux_multipath", "zmux_pipe_ack"),
+         spec="MULTIPATH.md#6.7", ack_eliciting=False, retransmit="never"),
     dict(name="PIPE_LANE", first=0x3A05A1C9, last=0x3A05A1C9, kind="zmux",
          gate="zmux_max_lanes", spec="MULTIPATH.md#5.8", ack_eliciting=True,
          retransmit="never"),
@@ -219,6 +224,15 @@ TRANSPORT_PARAMETERS = [
          spec="MULTIPATH.md#3.7"),
     dict(name="zmux_pipe_ack", id=0x34B47621, scope="zmux", format="empty",
          absent_default="not supported", zmux_sends="always", spec="MULTIPATH.md#3.5"),
+    dict(name="zmux_ack_time", id=allocation("transport_parameter", "zmux_ack_time"),
+         scope="zmux", format="empty", absent_default="not supported",
+         zmux_sends="with zmux_pipe_ack or zmux_multipath", spec="MULTIPATH.md#6.2"),
+    dict(name="zmux_peer_quality", id=allocation("transport_parameter", "zmux_peer_quality"),
+         scope="zmux", format="empty", absent_default="not supported",
+         zmux_sends="when peer-reported receive quality is enabled", spec="MULTIPATH.md#6.7"),
+    dict(name="zmux_pipe_hold", id=allocation("transport_parameter", "zmux_pipe_hold"),
+         scope="zmux", format="empty", absent_default="not supported",
+         zmux_sends="with zmux_multipath", spec="MULTIPATH.md#9.1"),
     dict(name="zmux_ack_threshold", id=0x2762C7E5, scope="zmux", format="varint",
          absent_default=65536, zmux_sends="omitted (65536)", spec="MULTIPATH.md#3"),
     dict(name="zmux_max_ack_delay", id=0x17FA1ED6, scope="zmux", format="varint",
@@ -335,13 +349,13 @@ def pq_authenticated(proof_alg, proof_verified):
 EPOCH_PHASES = {0: "offer", 1: "answer"}
 # Further fixed values of the secure carrier, by space.
 PAYLOAD_TYPES = {0: "ignorable padding", 1: "credential", 2: "application data",
-                 3: "carrier first bytes",
+                 3: "carrier first bytes", 4: "accepts session first bytes in message 2",
                  5: "join pipe", 6: "frames", 7: "join decision", 8: "proof", 9: "key share"}
 SECURE_FIXED = {
     "payload type": PAYLOAD_TYPES,
     "SESSION_EPOCH Phase": EPOCH_PHASES,
 }
-PIPE_STATUS_VALUES = {0: "available", 1: "standby"}
+PIPE_STATUS_VALUES = {0: "available", 1: "standby", 2: "held"}
 PIPE_PRIORITY_DEFAULT = 0
 PIPE_WEIGHT_DEFAULT = 1
 ROLE_VALUES = {0: "initiator", 1: "responder", 2: "auto"}
@@ -362,12 +376,15 @@ LABELS = {
 LIMITS = {
     "join_first_batch_default_bytes": 8192,
     "max_locator_bytes": 255,
+    "max_locator_instance_prefix_bytes": 8,
+    "min_locator_random_tail_bytes": 8,
     "lane_key_bytes": 16,
     "default_max_record_size": 16382,
     "zmux_max_record_size": 65535,
     "max_padded_channel_datagram_size": 65535,
     "max_preamble_tp_overhead": 32,
     "pairing_token_bytes": 16,
+    "max_pairing_token_instance_prefix_bytes": 8,
     "max_unpaired_carriers": 64,
     "budget_capacity": 4096,
     "budget_refill_per_second": 32,

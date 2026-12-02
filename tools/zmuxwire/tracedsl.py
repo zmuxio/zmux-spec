@@ -50,7 +50,8 @@ def lanes(n, key=PEER_LANE_KEY):
 # What the local endpoint adds to SMALL_TP: zmux endpoints send zmux_pipe_ack and
 # zmux_max_lanes in every session (SPEC.md 5.5); 4 lanes instead of 258 keep Max Lanes
 # one byte long.
-LOCAL_SMALL_TP = dict(SMALL_TP, zmux_pipe_ack=None, zmux_max_lanes=lanes(4, LOCAL_LANE_KEY))
+LOCAL_SMALL_TP = dict(SMALL_TP, zmux_pipe_ack=None, zmux_ack_time=None,
+                      zmux_max_lanes=lanes(4, LOCAL_LANE_KEY))
 
 
 def _mp_tp(nonce, locator):
@@ -65,7 +66,7 @@ PROFILES = {
                "initial_max_stream_data_uni": 262144, "initial_max_streams_bidi": 256,
                "initial_max_streams_uni": 16, "reset_stream_at": None, "zmux_goaway": None,
                "zmux_datagram_family": None,
-               "zmux_preamble": 4096, "zmux_priority": None, "zmux_pipe_ack": None,
+               "zmux_preamble": 4096, "zmux_priority": None, "zmux_pipe_ack": None, "zmux_ack_time": None,
                "zmux_max_lanes": lanes(258, LOCAL_LANE_KEY), "max_record_size": 65535},
         "config": {"keep_alive_period": 0, "handshake_timeout": 10000,
                    "max_incoming_uni_streams": None, "probe_jitter": 0},
@@ -200,13 +201,22 @@ def PRIO(id, seq, urgency, incremental=False):
                 incremental=incremental)
 
 
-def PIPE_ACK(*entries):
-    """Entries are (pipe, lane, position, delay), or (pipe, position, delay) for lane 0."""
+def PIPE_ACK(*entries, ack_time=None):
+    """Entries are (pipe, lane, position, delay), or (pipe, position, delay) for lane 0.
+    ack_time is the sender's clock in microseconds, present only when zmux_ack_time is in
+    use; as an expectation it is left out (any value matches)."""
     out = []
     for e in entries:
         p, lane, pos, d = e if len(e) == 4 else (e[0], 0, e[1], e[2])
         out.append(dict(pipe=p, lane=lane, position=pos, delay=d))
-    return dict(type="PIPE_ACK", entries=out)
+    f = dict(type="PIPE_ACK", entries=out)
+    if ack_time is not None:
+        f["ack_time"] = ack_time
+    return f
+
+
+def PIPE_QUALITY(batch_sequence, *entries):
+    return dict(type="PIPE_QUALITY", batch_sequence=batch_sequence, entries=list(entries))
 
 
 def PIPE_LANE(pipe, lane, key=LOCAL_LANE_KEY):
@@ -536,6 +546,16 @@ class Trace:
         if one_credit_per_record:
             d["one_credit_per_record"] = True
         return self._add(**d)
+
+    def handshake_done(self, pipe=None, carrier=None, early_data=None):
+        d = {"pipe": pipe} if carrier is None else {"carrier": carrier}
+        if early_data:
+            d["early_data"] = early_data
+        return self._add(op="carrier_handshake_done", **d)
+
+    def handshake_failed(self, pipe=None, carrier=None):
+        return self._add(op="carrier_handshake_failed",
+                         **({"pipe": pipe} if carrier is None else {"carrier": carrier}))
 
     def no_frames(self, pipe="*", types=None, lane=0):
         d = dict(op="expect_no_frames", pipe=pipe)

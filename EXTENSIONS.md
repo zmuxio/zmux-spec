@@ -12,6 +12,9 @@ conventions built on the core protocol and its extensions.
 All codepoints are listed in REGISTRY.md. Error codes named here are defined
 in Section 7 (application codes) and SPEC.md Section 10.2 (transport codes).
 
+Peer-reported receive quality (`zmux_peer_quality`, PIPE_QUALITY) is defined
+in [MULTIPATH.md Section 6.7](MULTIPATH.md#67-peer-reported-receive-quality).
+
 ---
 
 ## 2. Role negotiation (`zmux_role`)
@@ -405,13 +408,17 @@ apply only between zmux endpoints.
 
 The `zmux_datagram_flows` parameter (0x0af391ed) is retired. Endpoints
 MUST NOT send it. It identified an earlier Datagram Data format, which
-this one replaces. A receiver treats an empty `zmux_datagram_flows` as
-identifying the same family, in place of `zmux_datagram_family` (SPEC.md
-Section 5.5), and as a peer with which datagrams are not in use: the
-receiver MUST NOT send DATAGRAM frames to it, and it MUST discard any
-DATAGRAM it receives from it without interpreting the Datagram Data. The
-session is otherwise unaffected. A non-empty value, or a second instance,
-is a TRANSPORT_PARAMETER_ERROR.
+this one replaces. A non-empty value, or a second instance, is a
+TRANSPORT_PARAMETER_ERROR.
+
+A peer whose validated block carries zmux evidence but no
+`zmux_datagram_family` is of the same family (SPEC.md Section 5.5): it
+either sent an empty `zmux_datagram_flows` or used no datagrams at all.
+With such a peer datagrams are not in use: the receiver MUST NOT send
+DATAGRAM frames to it, MUST NOT use the Datagram Data format of Section
+6.3 or carrier datagram channels with it, and MUST discard any DATAGRAM it
+receives from it without interpreting the Datagram Data. The session is
+otherwise unaffected.
 
 ### 6.3 Datagram Data
 
@@ -507,7 +514,8 @@ can be sent in a carrier datagram.
 DATAGRAM frames on the datagram channels of its pipes. An endpoint sends it
 only when it has announced datagram support (`max_datagram_frame_size` >
 0, Section 6.1). The channel of a pipe is **in use** when both endpoints sent
-the parameter and the pipe's carrier has the channel (negotiated by the
+`zmux_datagram_family` and `zmux_carrier_datagrams`, and the pipe's
+carrier has the channel (negotiated by the
 carrier itself: QUIC `max_datagram_frame_size`, HTTP/3
 `SETTINGS_H3_DATAGRAM`, WebTransport datagram support).
 
@@ -604,8 +612,8 @@ An endpoint MAY send DATAGRAM_ACK in a reliable record after receiving
 datagrams under Section 6.3. It MAY return the report on any reverse pipe
 that can carry the frame (MULTIPATH.md Section 11 rule S1). Without a
 qualifying return pipe it MAY wait within its reporting-state bounds or
-discard the report. The frame is available only between endpoints of the
-same zmux family (SPEC.md Section 5.5), from the endpoint that advertised
+discard the report. The frame is available only when both endpoints sent
+`zmux_datagram_family` (Section 6.2), from the endpoint that advertised
 a positive `max_datagram_frame_size` for the reported direction. SPEC.md Section 4.1 defines
 the handling of frames outside their availability conditions.
 

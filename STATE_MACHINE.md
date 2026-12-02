@@ -165,7 +165,7 @@ deadline), and t_ref starts when it becomes ACTIVE.
 | ACTIVE | ack stall or write stall longer than T_suspect (ack stalls only while the endpoint has a live inbound pipe) | SUSPECT | stop new stream data; reinject; take back frames not yet handed to the adapter; PIPE_PING |
 | ACTIVE | another attachment of the same joiner and non-zero fate group failed abruptly, that attachment's graceful removal had not started (no PIPE_ABANDON(NO_ERROR) sent or received for it) and it was not abandoned with ZMUX_PIPE_RESOURCE_LIMIT (MULTIPATH 7.1), and this pipe has unacknowledged ack-eliciting bytes | SUSPECT | as above (an idle pipe is probed instead) |
 | SUSPECT | acknowledged position advances and the carrier accepts writes | ACTIVE | drop reinjections now acknowledged |
-| SUSPECT (confirmed) | stall longer than T_fail while another outbound pipe is ACTIVE; stall longer than T_dead while none is; in both cases ack stalls count only while the endpoint has a live inbound pipe | FAILED | close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED) |
+| SUSPECT (confirmed) | stall longer than T_fail while another outbound pipe is ACTIVE and not held; stall longer than T_dead while none is; in both cases ack stalls count only while the endpoint has a live inbound pipe | FAILED | close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED) |
 | SUSPECT | carrier error, abrupt removal, PIPE_ABANDON(error) received | FAILED | close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED) if not yet sent |
 | ACTIVE | carrier error, abrupt removal, PIPE_ABANDON(error) received | FAILED | reinject; close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED), or ZMUX_PIPE_RESOURCE_LIMIT for a removal for a local resource limit or a loop (MULTIPATH 8.3) |
 | ACTIVE, SUSPECT | graceful removal (local) or PIPE_ABANDON(NO_ERROR) received | DRAINING | stop new stream data; PIPE_ABANDON(NO_ERROR) if not yet sent |
@@ -178,15 +178,18 @@ deadline), and t_ref starts when it becomes ACTIVE.
 
 Modifiers: the effective **priority** and **standby** flag of the outbound
 direction (local setting, else the peer's PIPE_STATUS request, else priority 0
-and available) and the **suspect mark** of a DRAINING pipe restrict
-scheduling (MULTIPATH 6.5, 8.2, 9) without being states; so may local
-scheduler state.
+and available), the **held** mark of the attachment (held by either endpoint)
+and the **suspect mark** of a DRAINING pipe restrict
+scheduling (MULTIPATH 6.5, 8.2, 9, 9.1) without being states; so may local
+scheduler state. A held pipe in any state carries only what MULTIPATH 11 rule
+S1a allows.
 
 New stream data may be scheduled only in ACTIVE, and in a JOINING pipe's first
 batch, reinjected information first, while no outbound pipe is usable; control frames may use SUSPECT and DRAINING
 pipes as a last resort (MULTIPATH 11.1 rule S1).
-An outbound pipe is **live** in JOINING, ACTIVE, SUSPECT and DRAINING.
-The last pipe of a direction (no other outbound pipe ACTIVE) fails from a
+An outbound pipe is **live** in JOINING, ACTIVE, SUSPECT and DRAINING, and
+**serving** when it is live and not held (MULTIPATH 8.5).
+The last pipe of a direction (no other outbound pipe ACTIVE and not held) fails from a
 stall only after T_dead (MULTIPATH 7.1).
 
 ### 3.2 Inbound pipe (the local endpoint reads)
@@ -205,7 +208,8 @@ stall only after T_dead (MULTIPATH 7.1).
 | OPEN | local abrupt removal | ENDED (failed) | close carrier |
 | ENDED | attachment retired (MULTIPATH 8.4; at once when the end of this direction completes the conditions) | RETIRED | stop listing in PIPE_ACK |
 
-An inbound pipe is **live** while JOINING or OPEN. Only OPEN inbound pipes
+An inbound pipe is **live** while JOINING or OPEN, and **serving** when it is
+live and not held (MULTIPATH 8.5). Only OPEN inbound pipes that are not held
 count for leaving SUSPENDED (RESUME 4.4).
 
 ### 3.3 Lanes
@@ -260,10 +264,10 @@ of its lanes, ends the session (SPEC 6.6).
 
 | State | Meaning | Timers |
 |---|---|---|
-| ESTABLISHING | own parameters sent, peer's not yet processed; application frames wait except for plain QMux 0-RTT (SPEC 6.1.2) | handshake timeout |
+| ESTABLISHING | a connection exists and is not yet established, possibly still in the carrier handshake (SPEC 6.1, carrier handshake completion); own parameters sent or due, peer's not yet processed; application frames wait except for plain QMux 0-RTT (SPEC 6.1.2) | handshake timeout |
 | ACTIVE | normal operation | idle timeout, keep-alive |
 | DRAINING | GOAWAY sent or received; no new streams; existing streams continue | idle timeout, keep-alive, GOAWAY fence |
-| SUSPENDED | resume in use and no live outbound or no live inbound pipe | resume grace |
+| SUSPENDED | resume in use and no serving outbound or no serving inbound pipe (MULTIPATH 8.5) | resume grace |
 | CLOSING | CONNECTION_CLOSE sent or received, or idle timeout expired; write sides shut down; reading until end or linger timeout; after a received CONNECTION_CLOSE also the read drain: no new streams, nothing sent, reads return the data received before the close (SPEC 6.5) | linger timeout |
 | CLOSED | all state released | none |
 
@@ -274,14 +278,15 @@ of its lanes, ends the session (SPEC 6.6).
 | ESTABLISHING | peer parameters processed, valid | ACTIVE | fix roles, features, session secret |
 | ESTABLISHING | invalid parameters or first frame | CLOSING | CONNECTION_CLOSE(transport error) |
 | ESTABLISHING | handshake timeout | CLOSED | close carriers without frames |
+| ESTABLISHING | carrier handshake fails before completion (SPEC 6.1) | CLOSED | close carriers without frames; drop early bytes; report handshake failure |
 | ESTABLISHING | first bytes rejected (SPEC 6.2) | CLOSING | QX_TRANSPORT_PARAMETERS, then CONNECTION_CLOSE(PROTOCOL_VIOLATION) |
 | ACTIVE | GOAWAY sent or received | DRAINING | EXTENSIONS 3.3, 3.5 |
-| ACTIVE, DRAINING | no live outbound or inbound pipe, resume in use | SUSPENDED | RESUME 4.1 |
-| ACTIVE, DRAINING | no live outbound or inbound pipe, resume not in use (multipath) | CLOSING or CLOSED | CONNECTION_CLOSE(NO_VIABLE_PATH) if an outbound pipe is live; report pipes lost (MULTIPATH 8.5) |
+| ACTIVE, DRAINING | no serving outbound or inbound pipe (MULTIPATH 8.5), resume in use | SUSPENDED | RESUME 4.1 |
+| ACTIVE, DRAINING | no serving outbound or inbound pipe (MULTIPATH 8.5), resume not in use (multipath) | CLOSING or CLOSED | CONNECTION_CLOSE(NO_VIABLE_PATH) if an outbound pipe is live; report pipes lost (MULTIPATH 8.5) |
 | ACTIVE, DRAINING | bootstrap pipe failure, not a multipath session | CLOSED | report carrier failure (SPEC 6.6) |
 | ACTIVE, DRAINING | graceful end of the inbound bootstrap pipe without CONNECTION_CLOSE, session without acknowledgement (plain QMux peer) | CLOSING | shut down writes without frames; report the peer's idle close (SPEC 6.4) |
 | ACTIVE, DRAINING | graceful end of the inbound bootstrap pipe (every lane) without CONNECTION_CLOSE, pipe acknowledgement in use | CLOSED | a pipe failure: report carrier failure (`PipesLost`, SPEC 6.4, 6.6) |
-| SUSPENDED | an ACTIVE outbound pipe and an OPEN inbound pipe exist | DRAINING if it was DRAINING or a GOAWAY was sent or received while suspended, otherwise ACTIVE | stop grace timer; send queued frames (RESUME 4.4); the first records of the new pipes already carried complete PIPE_ACK snapshots (RESUME 5) |
+| SUSPENDED | an ACTIVE outbound pipe and an OPEN inbound pipe exist, neither held | DRAINING if it was DRAINING or a GOAWAY was sent or received while suspended, otherwise ACTIVE | stop grace timer; send queued frames (RESUME 4.4); the first records of the new pipes already carried complete PIPE_ACK snapshots (RESUME 5) |
 | SUSPENDED | local protocol error detected (for example on an inbound pipe of a partially suspended endpoint) | CLOSING, or CLOSED without a live outbound pipe | CONNECTION_CLOSE on every live outbound pipe (SPEC 6.5) |
 | SUSPENDED | grace timer expired | CLOSED (or CLOSING if an outbound pipe is live) | ZMUX_RESUME_TIMEOUT (RESUME 8) |
 | SUSPENDED | application closes | CLOSED (or CLOSING if an outbound pipe is live) | CONNECTION_CLOSE on any live outbound pipe (RESUME 11) |
@@ -331,7 +336,6 @@ monotonic-clock convention in [SPEC Section 1.3](SPEC.md#13-conventions).
 | Keep-alive | Idle timer has not restarted for the chosen period | — | When used, shorter than the effective idle timeout; at most one request per idle-timer restart | [SPEC Section 6.4](SPEC.md#64-idle-timeout-and-keep-alive) |
 | Resume grace | Once on entering SUSPENDED | Absent leaves resume unnegotiated | Smaller of the two advertised values; 1 to 2^62 − 1 ms | [RESUME Sections 3, 4 and 8](RESUME.md#3-negotiation) |
 | PIPE_ACK delay | First newly processed ack-eliciting byte on an inbound pipe; immediate cases follow the contract | 25 ms if absent | Advertised range 0 to 2^14 − 1 ms; measured ACK Delay field in µs | [MULTIPATH Sections 3.2, 6.2 and 6.3](MULTIPATH.md#63-when-to-acknowledge) |
-| Complete PIPE_ACK snapshot | Last frame of the previous complete snapshot sent while reportable pipes exist | — | At least one complete snapshot per second | [MULTIPATH Section 6.2](MULTIPATH.md#62-the-pipe_ack-frame) |
 | Outbound stall thresholds | Acknowledgement or carrier-write progress stalls on an attached pipe | — | T_suspect ≥ max(50 ms, 2 × PTO); T_fail ≥ max(2 s, 8 × PTO, T_suspect) when another outbound pipe is ACTIVE; T_dead ≥ max(1 s, T_suspect) on the last outbound pipe | [MULTIPATH Section 7.1](MULTIPATH.md#71-suspect-and-failed-pipes) |
 | Idle probe on a one-way attachment | Last ack-eliciting byte reaches the carrier, or pipe becomes ACTIVE if none | — | Probe interval at most 15 s; probe dispatch also follows the PIPE_PING rate rule | [MULTIPATH Sections 6.4 and 7.1](MULTIPATH.md#71-suspect-and-failed-pipes) |
 | Inbound silence on a one-way attachment | Last complete record, or entry to OPEN if none | — | At least L_in from the contract, in seconds; the last live inbound pipe can wait longer | [MULTIPATH Section 7.3](MULTIPATH.md#73-inbound-pipe-end-and-inbound-silence) |

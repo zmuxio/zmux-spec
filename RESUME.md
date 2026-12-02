@@ -61,7 +61,7 @@ A server that accepts resume SHOULD also accept joins (non-empty locator).
 ### 4.1 Entry
 
 An endpoint enters SUSPENDED from ACTIVE or DRAINING when the condition of
-MULTIPATH.md Section 8.5 holds (no live outbound pipe, or no live inbound
+MULTIPATH.md Section 8.5 holds (no serving outbound pipe, or no serving inbound
 pipe) and resume is in use. It never enters SUSPENDED from CLOSING. When it
 leaves SUSPENDED it returns to DRAINING if it was DRAINING before or if a
 GOAWAY was sent or received while it was suspended, and to ACTIVE otherwise.
@@ -88,19 +88,21 @@ SUSPENDED (Section 4.4) stops it.
 - Information that was reinjected from failed pipes waits for a new pipe.
 - Frames that cannot be sent for lack of an outbound pipe (PIPE_ABANDON for
   the failed attachments, limit updates, PIPE_ACK, GOAWAY) are kept as
-  coalesced state (SPEC.md Section 9.2) and sent on the next live outbound
-  pipe once it is ACTIVE (MULTIPATH.md Section 11 rule S1).
+  coalesced state (SPEC.md Section 9.2) and sent on the next serving outbound
+  pipe (MULTIPATH.md Section 8.5) once it is ACTIVE (MULTIPATH.md Section 11 rule S1).
+- Held pipes go on being probed and carry only what MULTIPATH.md Section 9.1
+  allows.
 
 An endpoint may be suspended in one direction only (Section 2):
 
-- **No inbound pipe, live outbound pipes.** The endpoint keeps using its
-  outbound pipes as in ACTIVE: it sends stream data, credit and other frames
+- **No serving inbound pipe, serving outbound pipes.** The endpoint keeps using its
+  serving outbound pipes as in ACTIVE: it sends stream data, credit and other frames
   within flow control and the retransmit budget, so that a peer that can
   still read receives them. Because no acknowledgement can reach it, it does
   not fail outbound pipes for lack of acknowledgement progress
   (MULTIPATH.md Section 7.1). It keeps sending PIPE_ACK snapshots on them
   (MULTIPATH.md Section 6.3), so the peer learns its final positions.
-- **No outbound pipe, live inbound pipes.** The endpoint keeps reading and
+- **No serving outbound pipe, serving inbound pipes.** The endpoint keeps reading and
   processing its inbound pipes and delivering data to the application; what
   it would send waits as above.
 
@@ -115,8 +117,8 @@ grace expiry (Section 8).
 A rejoining endpoint SHOULD join one bidi attachment, on a carrier pair where its
 carriers are split (MULTIPATH.md Section 5.3): one handshake then restores both
 directions of both endpoints at once. An endpoint joins separate directions only
-when the deployment needs them apart: without a live inbound pipe it joins a down or
-bidi attachment, and without a live outbound pipe an up or bidi attachment. The peer
+when the deployment needs them apart: without a serving inbound pipe it joins a down or
+bidi attachment, and without a serving outbound pipe an up or bidi attachment. The peer
 may lack a direction too, for example an acceptor whose only outbound pipe was the
 downlink that failed: an up attachment alone cannot be acknowledged then. A joiner
 whose rejoined up attachment has seen no acknowledgement within that pipe's T_suspect
@@ -139,13 +141,17 @@ example uplinks whose downlinks were lost with their carriers); for a join
 that provides the missing direction the endpoint then displaces the live
 attachment with the oldest last progress, failing it locally without
 PIPE_ABANDON, so that a full set of one-way attachments never holds the
-session suspended until the grace period ends. The headroom H of that cap is the room for
+session suspended until the grace period ends. A held attachment (MULTIPATH.md
+Section 9.1) is displaced in the same way, as one that serves no missing
+direction, the oldest last progress first. The headroom H of that cap is the room for
 failed attachments that rejoining needs.
 
 ### 4.4 Leaving SUSPENDED
 
 An endpoint leaves SUSPENDED when it has at least one outbound pipe in the
-ACTIVE state and at least one OPEN inbound pipe (STATE_MACHINE.md Section 3).
+ACTIVE state and at least one OPEN inbound pipe (STATE_MACHINE.md Section 3),
+neither of them held (MULTIPATH.md Section 9.1). It evaluates this again when a
+hold is released.
 A JOINING pipe does not count, and an acceptor's Unconfirmed carrier has no pipe at
 all, so a replayed Hello cannot end a suspension. A joiner's pipe counts once the Reply
 has proven the peer; an acceptor's once the join is Confirmed (MULTIPATH.md Sections

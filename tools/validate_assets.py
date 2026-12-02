@@ -187,7 +187,8 @@ def check_registry():
     tp_names = {p["name"] for p in R.TRANSPORT_PARAMETERS if p["scope"] != "zmux-retired"}
     for f in R.FRAME_TYPES:
         g = f.get("gate")
-        for gn in ((g,) if isinstance(g, str) else (g or ())):
+        gates = (g,) if isinstance(g, str) else (g or ())
+        for gn in (*gates, *f.get("gate_requires_any", ())):
             if gn not in tp_names:
                 fail(f"registry: frame {f['name']} gated on unknown parameter {gn}")
         if f["kind"] != "prohibited" and not ref_ok(f["spec"]):
@@ -392,7 +393,10 @@ def check_corpus():
 
 OPS = {
     "pipe_up": ({"dir"}, {"pipe", "carrier", "via", "carrier_binding", "pairing",
-                          "framing", "source", "conn", "channel", "remembered_plain"}),
+                          "framing", "source", "conn", "channel", "remembered_plain",
+                          "handshake"}),
+    "carrier_handshake_done": (set(), {"pipe", "carrier", "early_data"}),
+    "carrier_handshake_failed": (set(), {"pipe", "carrier"}),
     "peer_join": ({"carrier", "pipe", "direction", "fate_group", "priority", "standby", "locator",
                    "mode", "outcome"}, {"batch", "bad_key", "confirm", "hold", "binding", "group",
                                         "key_share", "phase"}),
@@ -427,8 +431,12 @@ CALLS = {"open_bidi", "open_uni", "accept_bidi", "accept_uni", "write", "finish"
          "revalidate_pipes", "set_redundant", "advance_epoch"}
 EVENTS = {"established", "goaway_received", "pipe_state", "join_auth_failed", "suspended",
           "resumed", "datagram_dropped", "closed"}
-LOCAL_REASONS = {"HANDSHAKE_TIMEOUT", "IDLE_TIMEOUT", "PIPES_LOST"}
-FEATURES = {"role", "goaway", "preamble", "priority", "multipath", "pipe_ack", "resume"}
+LOCAL_REASONS = {"HANDSHAKE_TIMEOUT", "HANDSHAKE_FAILED", "IDLE_TIMEOUT", "PIPES_LOST"}
+FEATURES = {"role", "goaway", "preamble", "priority", "multipath", "pipe_ack", "ack_time",
+            "peer_quality", "resume"}
+# The gates of every frame type, for decoding once a trace's peer sent zmux_ack_time (MULTIPATH.md 6.2).
+ALL_FRAME_GATES = {g for f in R.FRAME_TYPES if f.get("gate")
+                   for g in ((f["gate"],) if isinstance(f["gate"], str) else f["gate"])}
 SESSION_STATES = {"ESTABLISHING", "ACTIVE", "DRAINING", "SUSPENDED", "CLOSING", "CLOSED"}
 PIPE_STATES = {"JOINING", "ACTIVE", "SUSPECT", "DRAINING", "FAILED", "CLOSED", "RETIRED", "OPEN",
                "ENDED"}
@@ -462,6 +470,11 @@ def check_pattern(tid, n, p):
     for nm in names:
         if nm not in FRAME_NAMES:
             fail(f"trace {tid} step {n}: unknown frame type {nm}")
+
+
+def r_has_ack_time(rec):
+    """Whether a record's QX_TRANSPORT_PARAMETERS lists zmux_ack_time."""
+    return "zmux_ack_time" in json.dumps(rec)
 
 
 def check_traces():
@@ -507,6 +520,7 @@ def check_trace_dir(base, profiles, minimum=1):
         lines = path.read_text().splitlines()
         head = json.loads(lines[0])
         tid = head.get("id")
+        ack_time = False  # the peer sent zmux_ack_time: PIPE_ACK carries ACK Time
         CHECKS["traces"] += 1
         expected_id = ".".join(Path(entry["file"]).relative_to(base).with_suffix("").parts)
         if tid != expected_id or entry["id"] != tid:
@@ -570,6 +584,8 @@ def check_trace_dir(base, profiles, minimum=1):
                 if recs is None and "hex" not in s:
                     fail(f"trace {tid} step {i}: peer_send without bytes")
                 if recs is not None:
+                    if any(r_has_ack_time(r) for r in recs):
+                        ack_time = True
                     frames = F.from_json(recs)
                     if has_placeholder(recs):
                         if "hex" in s:
@@ -584,7 +600,8 @@ def check_trace_dir(base, profiles, minimum=1):
                             fail(f"trace {tid} step {i}: hex does not match records")
                         if not has_raw(recs) and not s.get("invalid"):
                             try:
-                                F.decode_stream(b, max_record_size=65535)
+                                F.decode_stream(b, max_record_size=65535,
+                                                enabled=ALL_FRAME_GATES | {"zmux_ack_time"} if ack_time else None)
                             except DecodeError as ex:
                                 fail(f"trace {tid} step {i}: records do not decode: {ex}")
                 if "chunks" in s:
@@ -688,6 +705,10 @@ def check_trace_dir(base, profiles, minimum=1):
                     for v in vals:
                         if v not in PIPE_STATES:
                             fail(f"trace {tid} step {i}: unknown pipe state {v}")
+            if op == "pipe_up" and s.get("handshake") not in (None, "pending", "seal"):
+                fail(f"trace {tid} step {i}: handshake must be pending or seal")
+            if op == "carrier_handshake_done" and s.get("early_data") not in (None, "rejected"):
+                fail(f"trace {tid} step {i}: early_data must be rejected")
             if op == "advance" and (not isinstance(s["ms"], int) or s["ms"] < 0):
                 fail(f"trace {tid} step {i}: bad advance")
         if len(lines) < 3:

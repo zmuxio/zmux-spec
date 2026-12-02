@@ -34,10 +34,13 @@ def md_frames():
                          f["spec"]])
             continue
         join = " and " if f.get("gate_all") else " or "
+        gate = join.join(f["gate"]) if isinstance(f["gate"], tuple) else (f["gate"] or "-")
+        if f.get("gate_requires_any"):
+            gate += " and (" + " or ".join(f["gate_requires_any"]) + ")"
         rows.append([f["name"], frame_range(f), {
             "core": "QUIC v1 (RFC 9000)", "qmux": "QMux-02", "quic-ext": "QUIC extension",
             "zmux": "zmux"}[f["kind"]],
-            join.join(f["gate"]) if isinstance(f["gate"], tuple) else (f["gate"] or "-"),
+            gate,
             "yes" if f.get("ack_eliciting") else "no", f.get("retransmit", "-"), f["spec"]])
     return table(["Frame", "Type", "Origin", "Gate", "Ack-eliciting", "Retransmission",
                   "Defined in"], rows)

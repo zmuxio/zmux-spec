@@ -368,8 +368,18 @@ Requirements:
    of its payload verifies.
 3. A client MUST verify the server's static key, credentials and proof from message 2
    before writing message 3 or any zmux bytes.
-4. A server MUST verify message 3, its credentials and proof included, before delivering
-   the client's identity or any bytes of the carrier.
+4. An Establish is complete at the server once message 3, its credentials and proof
+   included, verifies; the client's identity and the carrier's bytes are delivered as
+   `SPEC.md` Section 6.1 (carrier handshake completion) says. A Session Locator that the server carried in item 3 of message 2
+   is registered only once message 3 verifies, and is discarded if the handshake fails.
+   A server that carried the session's first bytes in item 3 of message 2 and then
+   refuses the client after message 3 verified (an admission or authorization decision
+   of the host) MUST end that session as an established one: it sends, as the next
+   record of the carrier, the session's `CONNECTION_CLOSE`, an application close with
+   the code and reason the host gives or else a transport close `CONNECTION_REFUSED`,
+   and then closes the carrier. The client holds the session's parameters already and
+   ends with that error, which is terminal: it neither resumes nor redials on it. On the
+   wire this is an ordinary record after the handshake followed by the carrier's close.
 5. An end that decrypts a peer static key equal to its own fails at once with
    `peer_is_self`, before the next token. This holds for every Profile.
 6. A message shorter than its pattern requires fails with `malformed` before any
@@ -449,7 +459,8 @@ checks run in the order: `Type` varint (rule 3 before rule 1); `Length` varint (
 | 0 | ignorable padding | any bytes, not interpreted. Senders use zeros, and random bytes in a message sent without a key. Known everywhere |
 | 1 | credential | Section 6.4 |
 | 2 | application data | Section 6.9 |
-| 3 | carrier first bytes | the start of the sender's zmux byte stream |
+| 3 | carrier first bytes | the initial zmux bytes from the sender |
+| 4 | accepts session first bytes in message 2 | empty |
 | 8 | proof | Section 6.7 |
 | 5 | join pipe | Section 11.3 |
 | 6 | frames | Section 11.3 |
@@ -463,6 +474,10 @@ before any later bytes of the carrier, and only after the check of Section 5
 that applies to the receiver. For a client this means trust in the server is
 established first.
 
+On a byte stream without Sealed records, carrier first bytes use the byte-stream
+record encoding, including Size. On a message-framed carrier or with Sealed
+records, a nonempty value is one complete Frames field, without Size.
+
 A sender MAY lengthen a Hello, a Reply or a Finish with one padding item, and a
 Confirm with zero bytes (Section 11.2), within the floor of Section 4.1. Padding in a message sent without a key is
 random.
@@ -473,11 +488,16 @@ Padding is known everywhere and omitted from the table.
 
 | Message | XXhfs+psk0 (Profiles 1, 3) | XXhfs (Profiles 4, 5) |
 |---|---|---|
-| 1 | 2 | none |
+| 1 | 2, 4 | none |
 | 2 | 1, 2, 3, 8 | 1, 2, 8 |
 | 3 | 1, 2, 3, 8 | 1, 2, 3, 8 |
 | Join Hello | 5, 6, 9 | |
 | Join Reply | 6, 7, 9 | |
+
+In Profiles 1 and 3 the client MAY send type 4 in message 1 to offer to receive
+carrier first bytes in message 2. The server MUST NOT send carrier first bytes
+in message 2 unless the client sent this item. When the server omits carrier
+first bytes, it sends its session parameter record after the handshake.
 
 Message 2 of XXhfs does not authenticate the client, so carrier first bytes are not
 known there. A sender MUST NOT place a type in a message that does not know it, odd or
@@ -646,13 +666,16 @@ The record keys are discarded and records are raw zmux records.
 
 `Bound` proves that both ends share the carrier's exporter, and fails if a third
 party terminates or splices the carrier. It adds no defence if a carrier endpoint's
-own keys leak. The carrier MUST: be TLS 1.3 or later, or TLS 1.2 with the extended
-master secret and no renegotiation; exclude PSK without DH; guarantee confidentiality
+own keys leak. The carrier MUST use TLS 1.3 or a TLS 1.2 full handshake that each
+endpoint can establish was not resumed, with the extended master secret and no
+renegotiation. The carrier MUST exclude PSK without DH and guarantee confidentiality
 and integrity of records, as declared by the configuration of both ends rather than
-inferred from the presence of an exporter;
-be end to end, so a QUIC stream qualifies and a stream multiplexed inside the
+inferred from the presence of an exporter. The carrier MUST be end to end,
+so a QUIC stream qualifies and a stream multiplexed inside the
 connection by H2 or a similar layer does not. A Hello in Bound MUST NOT be sent as
-carrier early data.
+carrier early data. This constrains only the sender: a receiver never sees carrier
+early data before completion (`SPEC.md` Section 6.1, carrier handshake completion),
+so there is no second gate here.
 
 The Binding identifies the secure connection, not a stream: QUIC streams of one connection
 share it.
@@ -902,13 +925,15 @@ joiner reads before the Reply is proven are not delivered to the session.
 
 Hello and Reply carry the payload of Section 6, with the known types of Section 6.3.
 
-    join pipe (5) = PipeID(varint) ‖ Direction(1) ‖ FateGroup(varint) ‖ Priority(varint) ‖ Standby(1)
+    join pipe (5) = PipeID(varint) ‖ Direction(1) ‖ FateGroup(varint) ‖ Priority(varint) ‖ Status(1)
     frames (6)    = encoded zmux frames, carried opaquely by the handshake
     join decision (7) = 0 accept | 1 refuse
     key share (9)     = Group(varint) ‖ Share
 
-- *join pipe* is required in Hello. `Direction` is 0 up, 1 down, 2 bidi. `Standby` is 0
-  or 1. Other values are `bad_field`. Varints are shortest. A missing item is
+- *join pipe* is required in Hello. `Direction` is 0 up, 1 down, 2 bidi. `Status` is 0
+  or 1, and also 2 when the session negotiated held attachments (`MULTIPATH.md` Section
+  9.1). Other values are `bad_field`, and so is a Hello with `Status` 2 whose *frames*
+  item is not empty. Varints are shortest. A missing item is
   `missing_field`, checked after the whole payload has parsed.
 - *join decision* is required in Reply, one byte. It is the acceptor's read-only
   prediction of the cap check. A joiner that reads 1 does not become Active. It is not

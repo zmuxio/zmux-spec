@@ -60,6 +60,7 @@ TRACES.md. Groups:
 | `ext.*` | role negotiation, GOAWAY, preamble, PRIORITY_UPDATE, sequenced datagrams and arrival feedback |
 | `compat.qmux` | behaviour towards a plain QMux peer |
 | `multipath.*` | negotiation, joins (first batch, direction, replay, refusal backoff, key shares and Groups), session epochs (the four phases, copies and late frames, collisions, key phases and Locators), spread reordering, acknowledgement, failover and reinjection, pipe removal, pipe status, close, idle, budget, lanes (acknowledgement per lane, graceful end of every lane, a lane's end failing its pipe) |
+| `multipath.quality` | PIPE_QUALITY negotiation, placement, entry handling and report opportunities with and without multipath (MULTIPATH.md Section 6.7) |
 | `resume.*` | suspension, positions after a rejoin, fail-closed conditions, grace expiry, the attachment cap while suspended |
 | `findings` | regressions of defect classes (Section 6) not covered elsewhere |
 
@@ -73,7 +74,7 @@ wire contract.
 
 | Checkpoint | Coverage |
 |---|---|
-| E1 | Family rejection, a retired-parameter peer accepted without datagrams, opaque plain QMux in both roles, sequence widths and exhaustion, Flow and Context, reordering, cross-pipe and cross-channel deduplication, hold admission and expiry, sequence continuity across Resume |
+| E1 | Acceptance of a zmux peer without datagrams when it sends the retired parameter or omits the datagram family marker, opaque plain QMux in both roles, sequence widths and exhaustion, Flow and Context, reordering, cross-pipe and cross-channel deduplication, hold admission and expiry, sequence continuity across Resume |
 | E2 | Directional pipe eligibility, record or carrier channel fit, channel padding negotiation and frame boundaries |
 | E3 | Same sequence on distinct ACTIVE pipes, tier eligibility, and one copy before opening-frame confirmation |
 | E4 | Local expiry introduces no wire field, consumes no sequence before dispatch, and does not cause retransmission |
@@ -157,6 +158,7 @@ decoded value with the implementation's own encoder:
 | RESET_STREAM_AT Reliable Size above Final Size | FRAME_ENCODING_ERROR |
 | PRIORITY_UPDATE reserved bits set | FRAME_ENCODING_ERROR |
 | PIPE_ACK with no entry; PIPE_ACK whose entries are not in strictly increasing Pipe ID order (including a repeated pipe) | FRAME_ENCODING_ERROR |
+| PIPE_QUALITY exceeding the frame size limit or with invalid fields (MULTIPATH.md Section 6.7) | FRAME_ENCODING_ERROR |
 | PIPE_STATUS Status other than 0 or 1, or a frame without the Priority field (every Priority value is valid; corpus `pipe-status-priority-max`) | FRAME_ENCODING_ERROR (corpus `pipe-status-invalid`, `pipe-status-missing-priority`) |
 
 ### 4.2 Establishment and parameters
@@ -169,7 +171,7 @@ decoded value with the implementation's own encoder:
 | `max_record_size` below 16382; `initial_max_streams_*` above 2^60 | TRANSPORT_PARAMETER_ERROR |
 | Empty-value parameters with non-empty values, including `zmux_datagram_family` | TRANSPORT_PARAMETER_ERROR |
 | `zmux_carrier_datagram_padding` without its required companions (EXTENSIONS.md Section 6.8) | TRANSPORT_PARAMETER_ERROR |
-| a non-empty `zmux_datagram_flows`, or zmux evidence without the family parameter or an empty `zmux_datagram_flows` | TRANSPORT_PARAMETER_ERROR |
+| a non-empty or repeated `zmux_datagram_flows` | TRANSPORT_PARAMETER_ERROR |
 | `zmux_role` with an invalid role, a missing or extra nonce | TRANSPORT_PARAMETER_ERROR |
 | `zmux_preamble` without `reset_stream_at`, below 1, above `max_record_size` - 32 or above the sender's stream windows | TRANSPORT_PARAMETER_ERROR |
 | `zmux_multipath` malformed, or with a value whose length disagrees with Locator Length | TRANSPORT_PARAMETER_ERROR |
@@ -216,6 +218,8 @@ decoded value with the implementation's own encoder:
 | authenticated join beyond the cap of unretired attachments, outside suspension | Reply with decision 1, carrier closed, no PIPE_ABANDON; if the cap is reached only at Confirmed, carrier closed and PIPE_ABANDON(ZMUX_PIPE_RESOURCE_LIMIT); session unaffected |
 | Hello replayed before the original, without a confirmation | no attachment, no eviction, no cap check, no effect on suspension |
 | Secret Flags both non-zero and different | TRANSPORT_PARAMETER_ERROR |
+| bytes before the carrier handshake is complete, valid or not (SPEC.md Section 6.1) | not processed and nothing sent in reply until completion, except the responder's own parameters (rule 4); dropped if the handshake fails |
+| split-bootstrap carrier whose handshake is incomplete (SPEC.md Section 6.1.1) | not paired; consumes no token and closes no other carrier |
 | SESSION_EPOCH on a Trusted pipe, with an undefined Phase or a Share of the wrong length; an Epoch of at least d+3; an Epoch of d+2 other than an offer received while d is still kept; an answer of d+1 at Stable(d) (MULTIPATH.md Section 10.7) | PROTOCOL_VIOLATION |
 | SESSION_EPOCH of an Epoch at most d, or a copy of a phase already processed or sent | ignored |
 | Hello whose key phase matches no accepted epoch | `auth`: reject policy, reported as `JoinAuthFailed` |

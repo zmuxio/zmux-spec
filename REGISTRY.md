@@ -135,7 +135,8 @@ between endpoints under common control. They are never registered.
 | GOAWAY | 0x1911f43e | zmux | zmux_goaway | yes | current-value | EXTENSIONS.md#3 |
 | PRIORITY_UPDATE | 0x073d08cf | zmux | zmux_priority | yes | latest-per-stream | EXTENSIONS.md#5 |
 | DATAGRAM_ACK | 0x28bbd99f | zmux | zmux_datagram_family and max_datagram_frame_size | no | never | EXTENSIONS.md#6.10 |
-| PIPE_ACK | 0x0b2b3eeb | zmux | zmux_multipath or zmux_pipe_ack | no | never | MULTIPATH.md#6 |
+| PIPE_ACK | 0x0b2b3eeb | zmux | zmux_multipath or zmux_pipe_ack | no | never | MULTIPATH.md#6.2 |
+| PIPE_QUALITY | 0x0d869ed8 | zmux | zmux_peer_quality and (zmux_multipath or zmux_pipe_ack) | no | never | MULTIPATH.md#6.7 |
 | PIPE_LANE | 0x3a05a1c9 | zmux | zmux_max_lanes | yes | never | MULTIPATH.md#5.8 |
 | PIPE_PING | 0x269b43e6 | zmux | zmux_multipath | yes | never | MULTIPATH.md#6.4 |
 | PIPE_ABANDON | 0x23b35b74 | zmux | zmux_multipath | yes | until-acked | MULTIPATH.md#8 |
@@ -193,6 +194,9 @@ Retired IDs remain reserved and MUST NOT be reassigned.
 | zmux_multipath | 0x30dc2978 | zmux, multipath | not supported | when max_pipes > 1 or resume is enabled | MULTIPATH.md#3 |
 | zmux_session_crypto | 0x026f24b5 | zmux, session_crypto | not allowed with zmux_multipath | with zmux_multipath | MULTIPATH.md#3.7 |
 | zmux_pipe_ack | 0x34b47621 | zmux, empty | not supported | always | MULTIPATH.md#3.5 |
+| zmux_ack_time | 0x3746be20 | zmux, empty | not supported | with zmux_pipe_ack or zmux_multipath | MULTIPATH.md#6.2 |
+| zmux_peer_quality | 0x0e078660 | zmux, empty | not supported | when peer-reported receive quality is enabled | MULTIPATH.md#6.7 |
+| zmux_pipe_hold | 0x023f6bbd | zmux, empty | not supported | with zmux_multipath | MULTIPATH.md#9.1 |
 | zmux_ack_threshold | 0x2762c7e5 | zmux, varint | 65536 | omitted (65536) | MULTIPATH.md#3 |
 | zmux_max_ack_delay | 0x17fa1ed6 | zmux, varint | 25 | omitted (25) | MULTIPATH.md#3 |
 | zmux_max_lanes | 0x27856ef0 | zmux, lanes | 1 lane (no lanes) | always: Max Lanes 258 (max_lanes) and a random 16-byte Lane Key | MULTIPATH.md#3.6 |
@@ -319,6 +323,7 @@ The block 0x5a4d0000 to 0x5a4d0fff is reserved for zmux conventions
 | zmux_multipath Secret Flags | 0x04 | P (pre-shared key) |
 | PIPE_STATUS Status | 0 | available |
 | PIPE_STATUS Status | 1 | standby |
+| PIPE_STATUS Status | 2 | held |
 | PIPE_STATUS Priority | 0 to 2^62 - 1 | lower preferred; default 0; every value is valid |
 <!-- END GENERATED: fixed_values -->
 
@@ -341,6 +346,7 @@ later that may be a first frame never begins with `03` (Section 2.4 item 6).
 | payload type | 1 | credential |  |
 | payload type | 2 | application data |  |
 | payload type | 3 | carrier first bytes |  |
+| payload type | 4 | accepts session first bytes in message 2 |  |
 | payload type | 5 | join pipe |  |
 | payload type | 6 | frames |  |
 | payload type | 7 | join decision |  |
@@ -372,12 +378,15 @@ what a new one must define. They are not allocated with the method of Section 2.
 | proof_initiator | `zmux-seal proof i` |
 | join_first_batch_default_bytes | 8192 |
 | max_locator_bytes | 255 |
+| max_locator_instance_prefix_bytes | 8 |
+| min_locator_random_tail_bytes | 8 |
 | lane_key_bytes | 16 |
 | default_max_record_size | 16382 |
 | zmux_max_record_size | 65535 |
 | max_padded_channel_datagram_size | 65535 |
 | max_preamble_tp_overhead | 32 |
 | pairing_token_bytes | 16 |
+| max_pairing_token_instance_prefix_bytes | 8 |
 | max_unpaired_carriers | 64 |
 | budget_capacity | 4096 |
 | budget_refill_per_second | 32 |
@@ -420,4 +429,8 @@ values, so consumers should prefer the hex form) and as lowercase hex strings
 (`hex`). A frame type's `gate` is the transport parameter whose feature
 must be in use for the frame to be sent and accepted, null when the frame is
 always available, or a list of parameters of which any one suffices
-(PIPE_ACK: `zmux_multipath` or `zmux_pipe_ack`).
+(PIPE_ACK: `zmux_multipath` or `zmux_pipe_ack`). A list with `gate_all`
+requires all of its parameters. When `gate_requires_any` is present, at
+least one parameter from that list must also be in use.
+The PIPE_QUALITY gate describes session enablement. Record placement is
+specified in MULTIPATH.md Section 6.7.

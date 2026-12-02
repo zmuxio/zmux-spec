@@ -105,6 +105,8 @@ def frame_fields(f):
         for r in f["ranges"]:
             out += [_vf("  Gap", r["gap"]), _vf("  Range Length", r["length"])]
     elif t == "PIPE_ACK":
+        if "ack_time" in f:
+            out.append(_vf("ACK Time (us)", f["ack_time"]))
         out.append(_vf("Entry Count", len(f["entries"])))
         for e in f["entries"]:
             out += [_vf("  Pipe ID", e["pipe"]), _vf("  Lane", e["lane"]),
@@ -119,7 +121,7 @@ def frame_fields(f):
         out += [_vf("Pipe ID", f["pipe"]), ("Error Code", V(f["code"]), f"0x{f['code']:x} {name}")]
     elif t == "PIPE_STATUS":
         st = f["status"]
-        num = {"available": 0, "standby": 1}[st] if isinstance(st, str) else st
+        num = {"available": 0, "standby": 1, "held": 2}[st] if isinstance(st, str) else st
         out += [_vf("Pipe ID", f["pipe"]), _vf("Sequence Number", f["seq"]),
                 ("Status", V(num), f"{num} ({st})"), _vf("Priority", f.get("priority", 0))]
     elif t == "SESSION_EPOCH":

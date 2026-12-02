@@ -26,7 +26,7 @@ parameters at codepoints of 2^14 and above.
   connection: bidirectional and unidirectional streams, stream and
   connection flow control, STOP_SENDING, RESET_STREAM, CONNECTION_CLOSE,
   QX_PING and, where the peer supports them, DATAGRAM and RESET_STREAM_AT.
-- **What only zmux peers get:** multipath, pipe acknowledgement, lanes,
+- **What only zmux peers get:** multipath, pipe acknowledgement, peer-reported receive quality, lanes,
   resume, role negotiation, GOAWAY, stream preambles, priority updates and
   sequenced datagrams. The protocol family and features are established with transport parameters
   (SPEC.md Section 5.5) and never used towards a peer that did not announce

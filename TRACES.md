@@ -75,7 +75,7 @@ are lowercase hex.
   receiver can handle in the scripted peer.
 - **config**: local settings that are not transport parameters, with the
   following names (`handshake_timeout`, `keep_alive_period`, `max_pipes`,
-  `scheduler`, `resume_timeout`, `enable_datagrams`,
+  `scheduler`, `resume_timeout`, `enable_datagrams`, `peer_quality`,
   `max_incoming_uni_streams`), the liveness settings `suspect_floor` and
   `dead_timeout` and the scheduler parameters `probation` and
   `overflow_delay` in milliseconds (the
@@ -184,15 +184,40 @@ the local endpoint's point of view: `in` (the local endpoint reads), `out`
 
 ### 5.1 Carrier steps
 
+Unless a trace says otherwise, the local endpoint's listener stays up after a
+session ends, so later carriers still reach it.
+
 | op | Fields | Meaning |
 |---|---|---|
-| `pipe_up` | `pipe` or `carrier`, `dir`, optional `via` (`bootstrap`, `listener`, `lane`), optional `conn` (Section 5.1.1), optional `carrier_binding` (hex), optional `pairing` (hex), optional `framing` (`bytes`, the default, or `records` for a message-framed carrier, SPEC.md 3.4), optional `channel`, optional `remembered_plain`, optional `source` (an opaque name of the remote address, for the listener's per-source limits, MULTIPATH.md 5.6) | attach an in-memory carrier. `listener` delivers it through the local endpoint's listener (classification, MULTIPATH.md 5.4); such a carrier is named by `carrier` until the local endpoint accepts its join, after which steps may also use the pipe ID from the join. `dir` is the direction of the resulting pipe; a join carrier also has the reverse direction during the handshake (MULTIPATH.md 5.3). `carrier_binding` is the Binding its exporter would give; `pairing` is the pairing token (SPEC.md 6.1.1) delivered with it, after which the paired carriers form pipe 0 |
+| `pipe_up` | `pipe` or `carrier`, `dir`, optional `via` (`bootstrap`, `listener`, `lane`), optional `conn` (Section 5.1.1), optional `carrier_binding` (hex), optional `pairing` (hex), optional `framing` (`bytes`, the default, or `records` for a message-framed carrier, SPEC.md 3.4), optional `channel`, optional `remembered_plain`, optional `source` (an opaque name of the remote address, for the listener's per-source limits, MULTIPATH.md 5.6), optional `handshake` (`pending` or `seal`) | attach an in-memory carrier. `listener` delivers it through the local endpoint's listener (classification, MULTIPATH.md 5.4); such a carrier is named by `carrier` until the local endpoint accepts its join, after which steps may also use the pipe ID from the join. `dir` is the direction of the resulting pipe; a join carrier also has the reverse direction during the handshake (MULTIPATH.md 5.3). `carrier_binding` is the Binding its exporter would give; `pairing` is the pairing token (SPEC.md 6.1.1) delivered with it, after which the paired carriers form pipe 0 |
+| `carrier_handshake_done` | `pipe` or `carrier`, optional `early_data` (`rejected`) | the handshake of a carrier attached with `handshake` completes; with `early_data: "rejected"` the carrier rejected the local initiator's early data |
+| `carrier_handshake_failed` | `pipe` or `carrier` | that handshake fails: the carrier reports an error on every direction, and the local endpoint reports the local reason `HANDSHAKE_FAILED` (Section 6), on a `seal` carrier as on any other |
 | `pipe_down` | `pipe` (with optional `lane`, Section 5.1.1) or `carrier`, `dir`, `how` (`eof` or `error`) | the carrier reports an end of stream or an error on that direction (with `pipe`, on that lane, by default lane 0); on an outbound lane, the peer closed or reset the stream |
 | `set_writable` | `pipe`, `writable` (bool) | stop or resume taking bytes from the local endpoint's outbound pipe (every lane of it), as a full or drained kernel buffer would |
 
 A carrier with `channel: true` offers a carrier datagram channel. At the
 adapter boundary, the runner routes the native payload to the named pipe
 after carrier stream identification (EXTENSIONS.md Section 6.8).
+A carrier attached with `handshake` has not completed its handshake (SPEC.md
+Section 6.1, carrier handshake completion): bytes the peer delivers on it are
+carrier early data that the adapter buffers, and the local endpoint neither
+processes them nor sends anything in reply until `carrier_handshake_done`. A
+carrier without the field is complete when attached.
+
+- `pending` is a TLS 1.3 or QUIC carrier that can send half-RTT data: as the
+  server of its handshake the local endpoint writes its parameters before
+  completion (rule 4 there).
+- `seal` is a secure carrier Establish (secure-carrier/SPEC.md) in which the
+  local endpoint is the server: bytes before completion are message 1 data,
+  the local parameters go out as message 2 data, `carrier_handshake_done` is
+  the verification of message 3, and `carrier_handshake_failed` its failure.
+
+On a local initiator, the endpoint may write its parameters as early data
+before completion. With `early_data: "rejected"` the runner discards what the
+local endpoint wrote before completion, as the carrier does, and frame
+expectations on the pipe start afresh: `first` then matches what it writes
+from completion on.
+
 On an initiator bootstrap, `remembered_plain` supplies a plain QMux
 parameter set and provides a carrier that accepts its 0-RTT. An inbound
 `peer_send` with `carrier_early: true` delivers those bytes as accepted
@@ -385,7 +410,7 @@ frame. In `expect_state`, a pipe `state` may likewise be `{"oneof": [names]}`.
 
 | Event | Fields |
 |---|---|
-| `established` | `role`, `features` (the set of features in use, from `role`, `goaway`, `preamble`, `priority`, `multipath`, `pipe_ack`, `resume`; lanes, available per direction, are observed through PIPE_LANE and PIPE_ACK instead) |
+| `established` | `role`, `features` (the set of features in use, from `role`, `goaway`, `preamble`, `priority`, `multipath`, `pipe_ack`, `ack_time`, `peer_quality`, `resume`; lanes, available per direction, are observed through PIPE_LANE and PIPE_ACK instead) |
 | `goaway_received` | `max_bidi`, `max_uni`, `code`; reported only when a watermark is lowered |
 | `pipe_state` | `pipe`, `dir`, `state` |
 | `join_auth_failed` | `count` (failures with this reason since the previous one was read; traces match `reason` only), `reason`: `auth`, or the class of a payload that does not parse (`missing_field`, `bad_field`, MULTIPATH.md 5.4 step 5), or `kex` for a key share refused after the Pipe ID's bit is set (step 7) |
@@ -417,11 +442,12 @@ frame. In `expect_state`, a pipe `state` may likewise be `{"oneof": [names]}`.
 | QX_PING | `response`, `seq` |
 | GOAWAY | `max_bidi`, `max_uni`, `code` |
 | PRIORITY_UPDATE | `id`, `seq`, `urgency`, `incremental` |
-| PIPE_ACK | `entries`: list of `{pipe, lane, position, delay}` |
+| PIPE_ACK | `ack_time` (microseconds, when ACK timing is in use), `entries`: list of `{pipe, lane, position, delay}` |
+| PIPE_QUALITY | `batch_sequence`, `entries`: list of `{pipe, interval_us, report_delay_us, delivered, load, flags}`, with `sent` and `lost` when flags bit 0 is set. Integers outside the exact JSON range are decimal strings |
 | PIPE_LANE | `lane_key` (16 bytes, hex), `pipe`, `lane` |
 | PIPE_PING | |
 | PIPE_ABANDON | `pipe`, `code` |
-| PIPE_STATUS | `pipe`, `seq`, `status` (`available` or `standby`), `priority` (0 to 2^62 - 1) |
+| PIPE_STATUS | `pipe`, `seq`, `status` (`available`, `standby` or `held`), `priority` (0 to 2^62 - 1) |
 | SESSION_EPOCH | `phase` (`offer` or `answer`), `epoch`, `share` (hex) and `locator` (hex, empty to keep the sender's) |
 | RAW | `bytes`: inserted verbatim (only in `peer_send`, for malformed input) |
 | REPEAT | `count`, `frame`: `count` copies of `frame` (only in `peer_send`) |
@@ -430,6 +456,8 @@ Error codes in frames are integers; in `expect_close` they are names from
 REGISTRY.md Section 6, or one of these local reasons with `"space": "local"`:
 
 - `HANDSHAKE_TIMEOUT`;
+- `HANDSHAKE_FAILED`: a carrier handshake failed before completion, so no session
+  existed (SPEC.md 6.1, carrier handshake completion);
 - `IDLE_TIMEOUT`, with `"remote": true` when the peer ended the session by
   CONNECTION_CLOSE with ZMUX_IDLE_TIMEOUT, or, in a session without
   acknowledgement, by a graceful shutdown without CONNECTION_CLOSE (SPEC.md

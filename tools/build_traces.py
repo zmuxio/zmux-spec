@@ -39,6 +39,73 @@ RESET_ANY = {"oneof": ["RESET_STREAM", "RESET_STREAM_AT"]}
 # =============================================================================
 # core.handshake
 
+def core_carrier_handshake():
+    """The gate on carrier input (SPEC.md 6.1, carrier handshake completion)."""
+    out = []
+    refs = ["SPEC.md#6.1"]
+
+    for kind, what in (("pending", "TLS half-RTT"), ("seal", "seal message 1")):
+        t = Trace(f"core.carrier_handshake.early_bytes_wait_{kind}",
+                  f"Parameters and a PIPE_PING in {what} data are not processed and get no reply "
+                  "before the carrier is complete; the server's own parameters have gone out "
+                  "with its first handshake flight and are not resent; at completion the session is established and the "
+                  "PIPE_PING acknowledged", refs + ["MULTIPATH.md#6.4"]
+                  + (["secure-carrier/SPEC.md#5"] if kind == "seal" else []), profile="zmux-mp")
+        t.up(0, "bidi", via="bootstrap", handshake=kind)
+        t.expect_local_tp()
+        t.send(0, [TP(tp_list(peer_mp()))], [PIPE_PING()])
+        t.adv(25)
+        t.no_frames(0)
+        t.no_event("established")
+        t.handshake_done(pipe=0)
+        t.event("established", features=MP_FEATURES)
+        t.adv(25)
+        # Nothing but the acknowledgement: a late sender of its parameters fails here.
+        t.frames(0, {"type": "PIPE_ACK"}, match="exact")
+        t.is_open()
+        out.append(t)
+
+    t = Trace("core.carrier_handshake.early_error_at_completion",
+              "Invalid first bytes that arrive before the carrier is complete are acted on only "
+              "at completion", refs + ["SPEC.md#6.2"])
+    t.up(0, "bidi", via="bootstrap", handshake="pending")
+    local_tp_first(t)
+    t.raw(0, b"GET")
+    t.adv(25)
+    t.is_open()
+    t.no_frames(0)
+    t.handshake_done(pipe=0)
+    t.closed("PROTOCOL_VIOLATION", wire=True)
+    out.append(t)
+
+    for kind, what in (("pending", "TLS"), ("seal", "seal message 3")):
+        t = Trace(f"core.carrier_handshake.failure_drops_early_bytes_{kind}",
+                  f"A failed {what} handshake drops the early bytes: no session is established, "
+                  "nothing but the responder's own parameters is sent, and the local report "
+                  "is a handshake failure",
+                  refs + (["secure-carrier/SPEC.md#5"] if kind == "seal" else []))
+        t.up(0, "bidi", via="bootstrap", handshake=kind)
+        t.send(0, [TP(tp_list(peer_small()))])
+        t.handshake_failed(pipe=0)
+        t.frames(0, dict(type="QX_TRANSPORT_PARAMETERS", params_include=F.to_json(t.local_tp()),
+                         grease=True), match="exact")
+        t.no_event("established")
+        t.closed("HANDSHAKE_FAILED", space="local", wire=False)
+        out.append(t)
+
+    t = Trace("core.carrier_handshake.rejected_early_parameters_resent",
+              "An initiator whose early parameters the carrier rejects sends them again, first, "
+              "at completion", refs + ["SPEC.md#6.1.2"], local_role="initiator")
+    t.up(0, "bidi", via="bootstrap", handshake="pending")
+    t.handshake_done(pipe=0, early_data="rejected")
+    t.expect_local_tp()
+    t.send(0, [TP(tp_list(peer_small()))])
+    t.event("established", features=BASE_FEATURES)
+    t.is_open()
+    out.append(t)
+    return out
+
+
 def core_handshake():
     out = []
     t = Trace("core.handshake.basic", "Parameters are the first frame in both directions; "
@@ -215,38 +282,27 @@ def core_handshake():
     t.frames(0, SDATA(0, LOCAL_FIRST_PRE + b"hello", fin=True))
     out.append(t)
 
-    for role in ("initiator", "responder"):
-        # The retired parameter came with an earlier datagram encoding:
-        # the peer is of the family, and neither end uses datagrams.
-        extra_tp = peer_ack(zmux_datagram_flows=None, max_datagram_frame_size=1200, zmux_carrier_datagrams=None)
-        del extra_tp["zmux_datagram_family"]
-        t = Trace(f"core.handshake.retired_datagram_parameter_{role}",
-                  "A peer with the retired datagram parameter is accepted without datagrams",
-                  [family, "EXTENSIONS.md#6.2"], local_role=role,
-                  overrides={"tp": {"max_datagram_frame_size": 1200, "zmux_carrier_datagrams": None}})
-        t.up(0, via="bootstrap")
-        local_tp_first(t)
-        t.send(0, [TP(tp_list(extra_tp)), PIPE_ACK((0, 0, 0))])
-        t.event("established", features=ACK_FEATURES)
-        t.send(0, [DATAGRAM(b"\x00hi!")])
-        t.event("datagram_dropped", count=1)
-        t.is_open()
-        out.append(t)
-
-    for name, extra in [("missing_datagram_family", {})]:
+    for name, extra, why in [
+            # The retired parameter came with an earlier datagram encoding.
+            ("retired_datagram_parameter", {"zmux_datagram_flows": None},
+             "A peer with the retired datagram parameter is accepted without datagrams"),
+            # An earlier endpoint with datagrams disabled sent neither parameter.
+            ("missing_datagram_family", {},
+             "A zmux peer without the family parameter is accepted without datagrams")]:
         for role in ("initiator", "responder"):
-            extra_tp = peer_ack(**extra)
+            # The peer is of the family, and neither end uses datagrams.
+            extra_tp = peer_ack(**extra, max_datagram_frame_size=1200, zmux_carrier_datagrams=None)
             del extra_tp["zmux_datagram_family"]
-            t = Trace(f"core.handshake.{name}_{role}",
-                      "Incompatible bootstrap parameters stop coalesced stream data",
-                      [family, "EXTENSIONS.md#6.2", E6], local_role=role)
+            t = Trace(f"core.handshake.{name}_{role}", why,
+                      [family, "EXTENSIONS.md#6.2"], local_role=role,
+                      overrides={"tp": {"max_datagram_frame_size": 1200, "zmux_carrier_datagrams": None}})
             t.up(0, via="bootstrap")
             local_tp_first(t)
-            t.send(0, [TP(tp_list(extra_tp)), PIPE_ACK((0, 0, 0)),
-                       STREAM(1 if role == "initiator" else 0, EMPTY_PRE + b"no", fin=True)],
-                   invalid=True, carrier_early=role == "responder")
-            t.closed("TRANSPORT_PARAMETER_ERROR")
-            t.no_event("established")
+            t.send(0, [TP(tp_list(extra_tp)), PIPE_ACK((0, 0, 0))])
+            t.event("established", features=ACK_FEATURES)
+            t.send(0, [DATAGRAM(b"\x00hi!")])
+            t.event("datagram_dropped", count=1)
+            t.is_open()
             out.append(t)
 
     t = Trace("core.handshake.family_carrier_early_application",
@@ -2062,6 +2118,27 @@ def core_pipe_ack():
     t.is_open()
     out.append(t)
 
+    t = Trace("core.pipe_ack.ack_time_in_use", "With zmux_ack_time sent by both endpoints, every "
+              "PIPE_ACK carries ACK Time, in both directions", [P0, "MULTIPATH.md#6.2"])
+    t.handshake(peer_ack(zmux_ack_time=None), features=ACK_FEATURES + ["ack_time"])
+    t.send(0, [STREAM(0, EMPTY_PRE + b"hello")])
+    t.adv(25)
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*"), ack_time="*"), match="unordered")
+    t.send(0, [PIPE_ACK((0, 0, 0), ack_time=777)])
+    t.is_open()
+    out.append(t)
+
+    t = Trace("core.pipe_ack.ack_time_one_sided", "With zmux_ack_time sent by one endpoint only, "
+              "PIPE_ACK keeps the encoding without ACK Time, as with a peer that predates it",
+              [P0, "MULTIPATH.md#6.2"])
+    t.handshake(peer_ack(), features=ACK_FEATURES)
+    t.send(0, [STREAM(0, EMPTY_PRE + b"hello")])
+    t.adv(25)
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")), match="unordered")
+    t.send(0, [PIPE_ACK((0, 0, 0))])
+    t.is_open()
+    out.append(t)
+
     t = Trace("core.pipe_ack.after_quiet", "With pipe acknowledgement, an ack-eliciting record "
               "on a pipe without a PIPE_ACK during the preceding zmux_max_ack_delay is "
               "acknowledged at once, and one within it waits for the threshold or the delay",
@@ -2239,10 +2316,12 @@ def core_lanes():
         confirm_peer_lanes(t, (0, 0, 0), (0, 1, "l1"))
 
     t = Trace("core.lanes.peer_opens_lane", "The peer opens lane 1 of pipe 0 with a record "
-              "holding only PIPE_LANE, which is acknowledged; the lane's records are then "
-              "processed as the pipe's, and every PIPE_ACK lists lanes 0 and 1 with their own "
-              "positions", [P0, P8, "MULTIPATH.md#3.5", "MULTIPATH.md#3.6", "MULTIPATH.md#6.2"])
+              "holding only PIPE_LANE. After a quiet second, its next data record elicits "
+              "an ACK listing both lane positions", [P0, P8, "MULTIPATH.md#3.5", "MULTIPATH.md#3.6", "MULTIPATH.md#6.2"])
     two_lanes(t)
+    t.send(0, [PIPE_ACK((0, 0, 0))])
+    t.adv(1001)
+    t.no_frames(0, ["PIPE_ACK"])
     t.send(None, [STREAM(0, EMPTY_PRE + b"on-lane-1", fin=True)], carrier="l1")
     t.api("accept_bidi", bind="s", expect={"stream": 0})
     t.api("read", stream="s", max=20, expect={"data": b"on-lane-1", "fin": True})
@@ -2514,6 +2593,19 @@ def core_lanes():
     t.closed(0, space="application", remote=False)
     out.append(t)
 
+    t = Trace("core.lanes.close_wait_ends_without_inbound", "Without multipath, a close "
+              "waiting for the acknowledgement of the other lanes goes on lane 0 at once when "
+              "the last inbound lane ends, as no PIPE_ACK can then arrive", ["SPEC.md#6.5", P8],
+              overrides={"test": {"rtt_ms": 50}})
+    lane_data_unacknowledged(t)
+    t.api("close", code=0, reason=b"", app=True, expect={"ok": True})
+    t.no_frames("*", ["CONNECTION_CLOSE"])
+    t.down(0, "in", "eof")
+    t.frames(0, CLOSE(0, app=True))
+    t.pipe_closed(0, "out", "graceful")
+    t.closed(0, space="application", remote=False)
+    out.append(t)
+
     t = Trace("core.lanes.close_after_linger_without_lane_ack", "Without multipath, a close "
               "waiting for the acknowledgement of the other lanes goes on lane 0 when the "
               "linger timeout (250 ms) has passed", ["SPEC.md#6.5", P8],
@@ -2712,6 +2804,28 @@ def multipath():
     t.send(0, [STREAM(0, EMPTY_PRE + b"hello")])
     t.adv(25)
     t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    out.append(t)
+
+    t = Trace("multipath.negotiation.ack_time_in_use",
+              "With zmux_ack_time sent by both endpoints, a multipath session's PIPE_ACK carries "
+              "ACK Time", ["MULTIPATH.md#6.2"], profile=P)
+    mp_handshake(t, peer=peer_mp(zmux_ack_time=None), features=MP_FEATURES + ["ack_time"])
+    t.send(0, [STREAM(0, EMPTY_PRE + b"hello")])
+    t.adv(25)
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*"), ack_time="*"))
+    t.send(0, [PIPE_ACK((0, 0, 0), ack_time=777)])
+    t.is_open()
+    out.append(t)
+
+    t = Trace("multipath.negotiation.ack_time_one_sided",
+              "With zmux_ack_time from one endpoint only, a multipath session's PIPE_ACK keeps "
+              "the encoding without ACK Time", ["MULTIPATH.md#6.2"], profile=P)
+    mp_handshake(t)
+    t.send(0, [STREAM(0, EMPTY_PRE + b"hello")])
+    t.adv(25)
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    t.send(0, [PIPE_ACK((0, 0, 0))])
+    t.is_open()
     out.append(t)
 
     t = Trace("multipath.negotiation.one_sided",
@@ -2938,9 +3052,12 @@ def multipath():
     out.append(t)
 
     t = Trace("multipath.bootstrap.split_pairing",
-              "A split bootstrap is paired by its token; a third carrier with the token is closed",
+              "A split bootstrap is paired by its token with an eight-byte instance prefix; "
+              "a third carrier with the token is closed",
               ["SPEC.md#6.1.1"], profile=P)
-    token = bytes(range(16))
+    prefix = b"instance"
+    tail_size = R.LIMITS["pairing_token_bytes"] - len(prefix)
+    token = prefix + bytes(range(tail_size))
     t.up(carrier="up0", dir="in", via="listener", pairing=token)
     t.up(carrier="down0", dir="out", via="listener", pairing=token)
     t._add(op="peer_send", carrier="up0", records=[[TP(tp_list(peer_mp()))]],
@@ -2950,6 +3067,23 @@ def multipath():
     t.event("established", features=MP_FEATURES)
     t.up(carrier="third", dir="in", via="listener", pairing=token)
     t.reject_carrier("third")
+    t.is_open()
+    out.append(t)
+
+    t = Trace("multipath.bootstrap.split_pairing_waits_for_handshake",
+              "A carrier whose handshake is incomplete is not paired: it consumes no token, a "
+              "complete carrier with the same token pairs instead, and its later failure closes "
+              "nothing else", ["SPEC.md#6.1.1", "SPEC.md#6.1"], profile=P)
+    token = bytes(range(R.LIMITS["pairing_token_bytes"]))
+    t.up(carrier="early", dir="in", via="listener", pairing=token, handshake="pending")
+    t.up(carrier="down0", dir="out", via="listener", pairing=token)
+    t.up(carrier="up0", dir="in", via="listener", pairing=token)
+    tp_rec = [[TP(tp_list(peer_mp()))]]
+    t._add(op="peer_send", carrier="up0", records=tp_rec, hex=D.record_bytes(tp_rec))
+    t.peer_sent[0] = len(D.record_bytes(tp_rec))
+    t.frames(0, TP_ANY, match="first")
+    t.event("established", features=MP_FEATURES)
+    t.handshake_failed(carrier="early")
     t.is_open()
     out.append(t)
 
@@ -3246,6 +3380,23 @@ def multipath():
     mp_handshake(t)
     join_up(t, "c2", 2, "up", [PIPE_PING()])
     t.frames("*", PIPE_ACK((0, t.peer_sent[0], "*"), (2, t.peer_sent[2], "*")))
+    out.append(t)
+
+    t = Trace("multipath.ack.complete_on_next_ack_after_idle",
+              "A quiet second sends no snapshot, and the next due ACK includes unchanged pipes",
+              ["MULTIPATH.md#6.2", "MULTIPATH.md#6.3"], profile=P)
+    mp_handshake(t)
+    join_up(t, "c2", 2, "up", [PIPE_PING()])
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*"), (2, t.peer_sent[2], "*")))
+    t.adv(999)
+    t.send(0, [PIPE_ACK((0, 0, 0))])
+    t.no_frames(0, ["PIPE_ACK"])
+    t.adv(1)
+    t.no_frames(0, ["PIPE_ACK"])
+    t.adv(1)
+    t.no_frames(0, ["PIPE_ACK"])
+    t.send(0, [STREAM(0, EMPTY_PRE + b"x")])
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*"), (2, t.peer_sent[2], "*")))
     out.append(t)
 
     t = Trace("multipath.ack.ahead_of_sent",
@@ -3750,7 +3901,7 @@ def multipath():
     t = Trace("multipath.probe.answer_after_advance_has_no_ping",
               "The PIPE_ACK that answers a PIPE_PING carries a PIPE_PING of its own only when "
               "its pipe is unproven: no ack-eliciting byte sent and no advance of its "
-              "acknowledged position for max(1 s, T_suspect)", ["MULTIPATH.md#6.4"],
+              "acknowledged position for max(1 s, T_suspect)", ["MULTIPATH.md#6.2", "MULTIPATH.md#6.4"],
               profile=P)
     mp_handshake(t)
     t.send(0, [PIPE_ACK((0, SENT(0), 0))])
@@ -3766,12 +3917,14 @@ def multipath():
            "Counted from the byte alone, an exchange slower than R_p would make every "
            "answer carry one, and the two ends would answer each other's answers.")
     t.adv(950)
+    t.no_frames(0, ["PIPE_ACK", "PIPE_PING"])
     t.send(0, [PIPE_PING()])
     t.frames(0, {"type": "PIPE_ACK"}, match="exact")
     t.adv(1)
-    t.no_frames(0, ["PIPE_PING"])
+    t.no_frames(0, ["PIPE_ACK", "PIPE_PING"])
     t.note("Unproven for longer than R_p, the pipe adds its own PIPE_PING to the next answer.")
     t.adv(1000)
+    t.no_frames(0, ["PIPE_ACK", "PIPE_PING"])
     t.send(0, [PIPE_PING()])
     t.frames(0, {"type": "PIPE_ACK"}, PIPE_PING(), match="unordered")
     t.is_open()
@@ -5312,13 +5465,14 @@ def multipath_epochs():
 
     t = Trace("multipath.epoch.answerer_switches_on_peer_join",
               "An authorized epoch 1 Join switches the answering end after key exchange "
-              "without an acknowledgement of the answer",
-              refs + ["secure-carrier/SPEC.md#11.2"], profile=P)
+              "without an acknowledgement of the answer and uses the peer's instance-prefixed Locator",
+              refs + ["MULTIPATH.md#3.1", "secure-carrier/SPEC.md#11.2"], profile=P)
     mp_handshake(t)
     bound_pipe(t)
-    peer_epoch_offer(t, 1, locator=b"PEER-1")
+    peer_locator = b"instance" + bytes(range(R.LIMITS["min_locator_random_tail_bytes"]))
+    peer_epoch_offer(t, 1, locator=peer_locator)
     accepted_join(t, "c4", 4, 1, b"LOCAL-1")
-    local_join(t, 1, 1, b"PEER-1")
+    local_join(t, 1, 1, peer_locator)
     out.append(t)
 
     for name, title, invalidate in [
@@ -5540,10 +5694,108 @@ def multipath_epochs():
     return out
 
 
-GROUPS = [core_handshake, core_records, core_streams, core_flow, core_robustness, core_close,
+def multipath_quality():
+    refs = ["MULTIPATH.md#6.7", "SPEC.md#4.1"]
+    out = []
+    local_enabled = {"config": {"peer_quality": True}, "tp": {"zmux_peer_quality": None}}
+    peer_enabled = peer_mp(zmux_peer_quality=None)
+    report = PIPE_QUALITY(1, dict(pipe=0, interval_us=25000, report_delay_us=0,
+                                  delivered=0, load=0, flags=0))
+    ack = PIPE_ACK((0, 0, 0))
+
+    def quality_trace(name, title, profile="zmux-mp", overrides=local_enabled, local_role="responder"):
+        trace = Trace("multipath.quality." + name, title, refs, profile=profile,
+                      overrides=overrides, local_role=local_role)
+        out.append(trace)
+        return trace
+
+    for name, local, peer in [
+        ("gated_local_only", local_enabled, peer_mp()),
+        ("gated_peer_only", {}, peer_enabled),
+    ]:
+        t = quality_trace(name, "One declaration leaves PIPE_QUALITY unavailable", overrides=local)
+        mp_handshake(t, peer=peer)
+        t.no_frames("*", ["PIPE_QUALITY"])
+        t.send(0, [ack, report], invalid=True)
+        t.closed("FRAME_ENCODING_ERROR")
+
+    t = quality_trace("gated_pipe_ack_disabled", "Bilateral quality declarations require PIPE_ACK",
+                      profile="zmux-small", overrides=local_enabled)
+    t.handshake(peer_small(zmux_peer_quality=None), features=BASE_FEATURES)
+    t.no_frames("*", ["PIPE_QUALITY"])
+    t.send(0, [report], invalid=True)
+    t.closed("FRAME_ENCODING_ERROR")
+
+    t = quality_trace("plain_qmux", "A plain QMux peer can ignore the quality declaration",
+                      profile="zmux-small")
+    t.handshake(peer_plain(), features=[])
+    t.send(0, [PING(0)])
+    t.frames(0, PONG(0))
+    t.no_frames(0, ["PIPE_ACK", "PIPE_QUALITY"])
+    t.is_open()
+
+    t = quality_trace("before_timed_ack", "PIPE_QUALITY can precede a timed ACK in the same record")
+    mp_handshake(t, peer=peer_mp(zmux_peer_quality=None, zmux_ack_time=None),
+                 features=MP_FEATURES + ["ack_time", "peer_quality"])
+    # The peer's ack-eliciting first record is acknowledged first (Section 6.3).
+    t.adv(25)
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    t.adv(975)
+    t.send(0, [report, PIPE_ACK((0, 0, 0), ack_time=1000000), PADDING()])
+    t.adv(25)
+    t.no_frames(0, ["PIPE_ACK", "PIPE_QUALITY"])
+    t.is_open()
+
+    t = quality_trace("report_with_data", "A download record can carry PIPE_QUALITY",
+                      local_role="initiator")
+    mp_handshake(t, peer=peer_enabled, features=MP_FEATURES + ["peer_quality"])
+    t.send(0, [STREAM(3, EMPTY_PRE + b"first")])
+    t.api("accept_uni", bind="download", expect={"stream": 3})
+    t.api("read", stream="download", max=20, expect={"data": b"first", "fin": False})
+    t.adv(25)
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    t.adv(1000)
+    t.send(0, [STREAM(3, b"next", off=len(EMPTY_PRE) + 5),
+               PIPE_QUALITY(1, dict(report["entries"][0], delivered=5, report_delay_us=1000000))])
+    t.api("read", stream="download", max=20, expect={"data": b"next", "fin": False})
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    t.is_open()
+
+    t = quality_trace("entry_discard", "Invalid entries leave the accompanying ACK and session usable")
+    mp_handshake(t, peer=peer_enabled, features=MP_FEATURES + ["peer_quality"])
+    bad_loss = dict(report["entries"][0], flags=1, sent=10, lost=11)
+    unknown_pipe = dict(report["entries"][0], pipe=5)
+    t.send(0, [ack, PIPE_QUALITY(1, bad_loss, unknown_pipe), PIPE_PING()])
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    t.is_open()
+
+    t = quality_trace("malformed", "A malformed quality frame fails decoding")
+    mp_handshake(t, peer=peer_enabled, features=MP_FEATURES + ["peer_quality"])
+    t.send(0, [PIPE_QUALITY(1)], invalid=True)
+    t.closed("FRAME_ENCODING_ERROR")
+
+    for suffix, profile, peer, features in [
+        ("multipath", "zmux-mp", peer_enabled, MP_FEATURES),
+        ("single_pipe", "zmux-small", peer_small(zmux_pipe_ack=None, zmux_peer_quality=None), ACK_FEATURES),
+    ]:
+        t = quality_trace("idle_no_report_" + suffix, "Idle endpoints send neither ACKs nor reports",
+                          profile=profile)
+        t.handshake(peer, features=features + ["peer_quality"])
+        t.send(0, [STREAM(0, EMPTY_PRE + b"x")])
+        t.adv(25)
+        t.frames(0, {"type": "PIPE_ACK"})
+        t.send(0, [ack])
+        t.no_frames(0, ["PIPE_ACK", "PIPE_QUALITY"])
+        t.adv(2000)
+        t.no_frames(0, ["PIPE_ACK", "PIPE_QUALITY"])
+        t.is_open()
+    return out
+
+
+GROUPS = [core_handshake, core_carrier_handshake, core_records, core_streams, core_flow, core_robustness, core_close,
           core_reset_stream_at, core_pipe_ack, core_lanes, ext_role, ext_goaway, ext_preamble,
           ext_priority, ext_datagram,
-          compat, multipath, multipath_lanes, multipath_epochs, resume, findings]
+          compat, multipath, multipath_lanes, multipath_epochs, multipath_quality, resume, findings]
 
 
 def all_traces():

@@ -181,10 +181,11 @@ zmux_multipath Value {
   by the endpoint (for example a random identifier, optionally with an
   instance hint for load-balancer stickiness). Length 0 means that this
   endpoint does not accept joins. A value whose length disagrees with Locator
-  Length is a TRANSPORT_PARAMETER_ERROR. The one-byte length is the only bound:
-  a receiver accepts any length, and the endpoint that issues locators chooses
-  how long they are. This is the Locator of epoch 0; an epoch exchange may replace
-  it (Section 10.7).
+  Length is a TRANSPORT_PARAMETER_ERROR. A receiver accepts any length that
+  fits the one-byte length field. This is the Locator of epoch 0. An epoch
+  exchange may replace it (Section 10.7). An issuer that uses an instance prefix MUST use at most
+  8 prefix bytes followed by at least 8 bytes from a cryptographically secure
+  random source. This applies to the initial Locator and each replacement.
 
 ### 3.2 Companion parameters
 
@@ -256,31 +257,30 @@ its inbound pipe 0 (the bootstrap pipe, Section 4.2) as in Sections 6.1 to
    FRAME_ENCODING_ERROR, Section 6.2), and a Position beyond the bytes the
    receiver has sent on that lane of pipe 0 is a PROTOCOL_VIOLATION as in
    Section 6.2. Without lanes every PIPE_ACK is a complete snapshot of its
-   one entry; with lanes a snapshot may omit the lanes whose position has
-   not changed, with a complete one at least once per second, as Section
-   6.2 says.
+   one entry. With lanes the snapshot follows the completeness rule of
+   Section 6.2.
 3. An endpoint acknowledges by rules 1 and 2 of Section 6.3 only: when its
    own `zmux_ack_threshold` (65536 bytes unless sent) of ack-eliciting
    bytes have arrived since its last PIPE_ACK, and no later than its own
    `zmux_max_ack_delay` (25 ms unless sent) after the first of them, or at
    once when the first of them arrives more than that delay after its last
    PIPE_ACK (or before its first). There
-   is no PIPE_PING and no other multipath frame. It SHOULD put the PIPE_ACK
+   is no PIPE_PING. Peer-reported receive quality is separately negotiated
+   (Section 6.7). It SHOULD put the PIPE_ACK
    into a record it writes anyway (credit updates, stream data), and writes
-   a record of its own only when a deadline would otherwise pass. PIPE_ACK
-   is not ack-eliciting, so acknowledgements never answer each other.
+   a record of its own only when a deadline would otherwise pass.
 4. Nothing is retained (SPEC.md Section 9.6): a PIPE_ACK acknowledges
    nothing that could be sent again. Items 1, 2, 4 and 5 of Section 3.4 do
    not apply: data stays in order and a pipe failure ends the session. Item
    3 applies: the idle and keep-alive timers count application activity
-   received or acknowledged (a record that carries only PIPE_ACK or credit
-   frames restarts neither), the idle timeout sends
+   received or acknowledged (a record that carries only PIPE_ACK,
+   PIPE_QUALITY or credit frames restarts neither), the idle timeout sends
    CONNECTION_CLOSE(ZMUX_IDLE_TIMEOUT), and a graceful end of the peer's
    pipe without CONNECTION_CLOSE is a pipe failure, not an idle close
    (SPEC.md Section 6.4).
 
-The acknowledgement feeds only the sender's estimates and the liveness that
-the idle timer measures (SPEC.md Section 6.4); it plays no other part in
+The acknowledgement feeds only the sender's estimates (Section 6.6) and
+the liveness that the idle timer measures (SPEC.md Section 6.4); it plays no other part in
 failure detection: no ack stall fails the pipe.
 
 ### 3.6 The `zmux_max_lanes` transport parameter
@@ -423,11 +423,12 @@ The joiner fills the fields of the Hello as follows:
   - **PipeID**: the new attachment's pipe ID (Section 4.1).
   - **Direction**: 0 up, 1 down, 2 bidi.
   - **FateGroup**: Section 2.2.
-  - **Priority** and **Standby**: the joiner's initial request for the
+  - **Priority** and **Status**: the joiner's initial request for the
     acceptor's outbound direction of the new attachment, with the meaning of a
-    PIPE_STATUS request (Section 9) at sequence number 0. For direction up the
+    PIPE_STATUS request (Section 9) at sequence number 0; Status 2 holds the
+    attachment from its first byte (Section 9.1). For direction up the
     acceptor has no outbound direction on the attachment: the joiner sends
-    Priority 0 without standby, and the acceptor ignores both.
+    Priority 0 and Status 0, and the acceptor ignores both.
 
 The Hello, the Reply and the confirmation are outside the pipe's record stream:
 they count in no position (Section 2.3), are never acknowledged and never
@@ -441,7 +442,8 @@ of secure-carrier/SPEC.md Section 11.3, and only stream data that rule S1 of Sec
 11 allows on a JOINING pipe. A first batch is at most 8 KiB unless the joiner is
 configured otherwise, and within the room the Hello's handshake message floor
 of 8192 bytes leaves (secure-carrier/SPEC.md Section 4.1), which every acceptor
-accepts, unless both ends are configured for larger Hellos. What it
+accepts, unless both ends are configured for larger Hellos. A held attachment has
+no first batch (Section 9.1). What it
 carries stays unacknowledged at the joiner and is sent again after the Reply as
 reinjected information, because the batch counts in no position and an acceptor may
 drop it; duplicates are harmless (Section 7.6). 
@@ -458,7 +460,8 @@ the Reply is the acceptor's only output. In Sealed and Bound the session layer h
 whole Reply, padding included, to at most 3 times the bytes received on the carrier
 (secure-carrier/SPEC.md Section 11.5): it adds padding only after the frames, and frames
 that do not fit stay queued for the records that follow Confirmed. In Trusted the limit
-does not apply. A joiner applies return frames only once Proven.
+does not apply. A joiner applies return frames only once Proven. Section 9.1 limits
+the return frames of an attachment held from its first byte.
 
 ### 5.3 Direction and carriers
 
@@ -874,7 +877,7 @@ Session Locator, comparing it in constant time:
    the key, so the session is closed with PROTOCOL_VIOLATION when Lane is 0
    or at least the reader's L, when that Lane has already been opened on
    the pipe, or when the lane's first record holds a frame other than the
-   PIPE_LANE and PADDING.
+   PIPE_LANE and PADDING, subject to the PIPE_QUALITY discard rule in Section 6.7.
 3. Otherwise the stream is lane Lane of the pipe from its first byte: its
    records are processed as the pipe's and its position counts from 0, the
    PIPE_LANE record included. A lane that ends, in any way, before any
@@ -913,6 +916,7 @@ its pipe ends is never counted (Section 7.3).
 ```text
 PIPE_ACK Frame {
   Type (i) = 0x0b2b3eeb,
+  [ACK Time (i)],
   Entry Count (i),
   PIPE_ACK Entry (..) ...,
 }
@@ -925,6 +929,14 @@ PIPE_ACK Entry {
 }
 ```
 
+- **ACK Time**: present only while ACK timing is in use (below). The sender
+  MUST derive it from its monotonic clock as elapsed microseconds at
+  commitment of the first record of the snapshot, from a sender-chosen
+  origin that stays fixed for the session, including resume. All frames of
+  a snapshot carry the same ACK Time. Subtracting the entry's ACK Delay and the
+  sampled byte's send time from ACK Time gives the forward delay plus an
+  unknown clock offset. Differences between these samples on the same
+  pipe measure changes in forward delay independently of the ACK's return path.
 - **Entry Count**: at least 1. Zero is a FRAME_ENCODING_ERROR.
 - Entries MUST appear in strictly increasing order of (Pipe ID, Lane). A
   receiver MUST close the session with FRAME_ENCODING_ERROR when an entry's
@@ -940,15 +952,14 @@ The PIPE_ACK frames that an endpoint sends together, in one batch of
 records, form a **snapshot**. A **complete** snapshot lists every inbound pipe
 of the sender that is not retired and whose position is greater than 0,
 including pipes that have ended but whose attachment is not yet retired, and
-for a pipe with lanes every such lane. A
-snapshot MAY omit the pipes and lanes whose position has not changed since the last
-complete snapshot the endpoint sent, so that its size follows the number of
-pipes and lanes with new data rather than max_pipes; the endpoint MUST send a complete
-snapshot at least once per second while it has such pipes; the second runs from
-the sending of the last frame of the previous complete snapshot. A snapshot that
-omits pipes still lists every change since that complete snapshot, so a
-lost frame is repaired by the next snapshot either way. A
-snapshot is normally one frame; one that does not fit in a record is split
+for a pipe with lanes every such lane. If the endpoint has sent no complete
+snapshot, or more than one second has elapsed since it sent the last frame
+of its previous complete snapshot, the next snapshot it sends MUST be
+complete. This rule governs the contents of a snapshot that is already due
+to be sent. An endpoint MUST NOT schedule a PIPE_ACK solely to send a
+complete snapshot. A partial snapshot MAY omit pipes and lanes whose
+positions have not changed since the last complete snapshot. A snapshot is
+normally one frame; one that does not fit in a record is split
 across several PIPE_ACK frames, each listing a strictly increasing subset of
 the entries. Positions are cumulative, so a partial list is harmless: a
 receiver applies each entry on its own. A pipe on which nothing
@@ -958,6 +969,17 @@ PIPE_ACK is not ack-eliciting and is never retransmitted.
 
 **Size.** Because a snapshot may be split, PIPE_ACK sets no limit on the
 number of pipes.
+
+**ACK timing.** The `zmux_ack_time` transport parameter (ID 0x3746be20) has
+an empty value; a non-empty value is a TRANSPORT_PARAMETER_ERROR. A zmux
+endpoint sends it whenever it sends `zmux_pipe_ack` or `zmux_multipath`.
+**ACK timing** is in use when both endpoints sent it and PIPE_ACK is in use
+(multipath or pipe acknowledgement, Section 3.5); like every transport
+parameter it holds for the whole session, resumptions included (SPEC.md
+Section 5.2). While it is in use every PIPE_ACK either endpoint sends
+carries ACK Time and every one it receives is decoded with it; otherwise
+neither does. A round-trip
+sample without ACK Time combines forward and reverse delay.
 
 A receiver of PIPE_ACK processes each entry:
 
@@ -982,8 +1004,10 @@ A receiver of PIPE_ACK processes each entry:
 Each endpoint keeps, per inbound pipe, the ack-eliciting bytes received since
 the last PIPE_ACK that reported that pipe, summed over its lanes, so that
 lanes do not make acknowledgements more frequent. A record is ack-eliciting when it
-contains at least one ack-eliciting frame (SPEC.md Section 1.4). An endpoint
-MUST send a PIPE_ACK:
+contains at least one ack-eliciting frame (SPEC.md Section 1.4). A record
+with no ack-eliciting frame, including a record carrying only PIPE_ACK,
+MUST NOT by itself trigger a PIPE_ACK.
+An endpoint MUST send a PIPE_ACK:
 
 1. when any inbound pipe has at least its own `zmux_ack_threshold` such bytes;
 2. no later than its own `zmux_max_ack_delay` after the first such byte,
@@ -1048,10 +1072,11 @@ Rule S1 of Section 11 says which outbound pipes may carry control frames.
 Among them, PIPE_ACK and credit frames go first to a pipe that is known to
 work: an endpoint **prefers ACTIVE pipes**, and a SUSPECT or DRAINING pipe
 carries such a frame only as an additional copy, or when no ACTIVE outbound
-pipe exists. Which ACTIVE pipe carries the primary copy is local.
+pipe that is not held exists. Which ACTIVE pipe carries the primary copy is
+local; a held pipe never carries it (Section 9.1).
 
 - **Redundancy.** An endpoint MAY send copies of its latest snapshot and
-  of its latest credit limits on further outbound pipes.
+  of its latest credit limits on further outbound pipes that are not held.
 - **PIPE_PING answers on its own pipe pair.** The PIPE_ACK that answers a
   PIPE_PING under rule 3 of Section 6.3 SHOULD be sent on the outbound
   direction of the pipe pair (the same attachment) on which the PIPE_PING
@@ -1071,6 +1096,130 @@ entry's ACK Delay. Estimates are local; the peer sees only their effect on
 timing. A new pipe never inherits another pipe's estimates: until its first
 RTT sample its smoothed_rtt is 333 ms and its rttvar 166.5 ms (RFC 9002
 Section 6.2.2).
+
+### 6.7 Peer-reported receive quality
+
+The transport parameter `zmux_peer_quality` (ID `0x0e078660`) has an
+empty value and is validated under SPEC.md Section 5.2. Peer-reported
+receive quality is in use when both endpoints send the parameter and
+PIPE_ACK is in use.
+
+An endpoint MUST send PIPE_QUALITY only while the feature is in use, at
+most once per record, and on a non-held outbound direction allowed to
+carry the frame under Section 11. It MUST NOT send it in a handshake, Join
+first batch, first attachment record or 0-RTT. A report MUST use a record
+the endpoint would send anyway. It MUST NOT wake an idle pipe or schedule
+or delay an ACK. With shaping in use, its bytes and
+attributable framing MUST fit the existing shaping budget. The sender MAY
+displace planned padding. A report MUST NOT add cover budget.
+PIPE_QUALITY is non-ack-eliciting (SPEC.md Section 1.4), neutral in the
+no-effect budget (SPEC.md Section 9.4), and never retransmitted or
+reinjected (Section 7.4).
+
+**Report opportunities.** An outgoing data record or a record carrying a
+PIPE_ACK can carry a report. During a download with no upload data, the
+server can carry reports in its downstream data records. When both endpoints
+are idle and have no records to send, there is no report opportunity. Peer
+quality becomes unknown when the last accepted observation expires.
+
+```text
+PIPE_QUALITY Frame {
+  Type (i) = 0x0d869ed8,
+  Batch Sequence (i),
+  Entry Count (i),
+  PIPE_QUALITY Entry (..) ...,
+}
+
+PIPE_QUALITY Entry {
+  Pipe ID (i),
+  Interval (i),
+  Report Delay (i),
+  Delivered (i),
+  Load (i),
+  Flags (i),
+  [Sent (i), Lost (i)],
+}
+```
+
+The frame MUST fit in 8192 bytes including Type. Entry Count MUST be
+positive, and Pipe IDs MUST be strictly increasing. Batch Sequence is
+positive. It orders batches in the endpoint's session sending direction
+across all pipes. The sender MUST start at 1, increase the sequence without
+reuse or wrap, and leave at least one second between commitments of
+consecutive batches in that direction.
+
+**Samples.** Pipe ID identifies the report sender's outbound pipe. The
+sender MUST use intervals from its Send-direction ACK delivery observations.
+Interval is the positive duration in microseconds, at most 1,000,000.
+Report Delay is the elapsed time in microseconds from the end of that
+interval to commitment of the containing record. The sender MUST measure
+both durations using the monotonic clock of Section 6.2. Delivered is the
+increase in the pipe's cumulative acknowledged position in zmux bytes
+over the interval (Section 2.5). Delay before commitment MUST leave the
+interval and its counts unchanged.
+
+Consecutive source intervals without an observation gap share a boundary.
+The sender MAY merge adjacent intervals that include backlogged evidence
+within the interval bound. The
+merged entry adds the durations and Delivered counts and takes the weakest
+Load. It includes summed loss only when both intervals have compatible
+pairs from the same source and physical carrier counter generation. The
+sender MUST omit any interval with both zero Delivered and ApplicationLimited
+load.
+
+Load values in increasing order for merging are 0 Unknown, 1
+ApplicationLimited, 2 CreditLimited, 3 LocallyLimited and 4 Backlogged.
+Backlogged requires pending zmux data throughout the interval without
+blocking by peer credit, local shaping or other local limits. The receiver
+MUST use Load as reported and treat unrecognized values as Unknown.
+
+Flags bit 0 indicates the presence of both loss counts. All other bits
+MUST be zero. An omitted pair is unavailable. A present zero is a count.
+Sent of zero yields no loss rate. The sender MUST use one carrier or
+kernel counter source and interpretation for the session. It MUST omit
+counts unless a compatible counter pair covers the interval on the same
+physical carrier and counter generation and the receiving endpoint can
+identify the carrier scope from its existing binding. If a loss sample
+covers multiple pipes sharing a physical carrier, the sender MUST include
+the pair at most once for that carrier interval.
+
+**Reception.** Frame decoding and negotiation errors follow SPEC.md
+Section 4.1. The receiver MUST process a negotiated PIPE_QUALITY under
+the following rules regardless of whether or where its record carries a
+PIPE_ACK.
+
+The receiver MUST ignore, without closing the session, a PIPE_QUALITY
+frame that the sender is forbidden to send in that position: a second one
+in a record, one in the first record of an attachment or lane, or one in
+0-RTT. The frame counts as discarded and no entry of it is processed. The
+implementation counts it in its quality-report discard count, the same count
+that holds entries discarded under the cumulative delivery bound below. This
+is a different rule from the frame-level error for a PIPE_QUALITY received
+when the feature is not negotiated or PIPE_ACK is not in use (SPEC.md Section
+4.1): that error closes the session, while a PIPE_QUALITY at a forbidden
+position under a negotiated feature never does.
+
+The receiver MUST ignore an entry if its Pipe ID identifies no current
+inbound attachment, its Lost exceeds Sent, or its Batch Sequence is no
+greater than the last accepted sequence for that attachment. It processes
+the other entries independently.
+
+For each inbound attachment, the receiver compares the sum of accepted
+Delivered counts plus the current entry's Delivered with cumulative
+received zmux bytes plus one margin. Received bytes count each completely
+processed record's position increment once across the pipe's lanes
+(Sections 2.3 and 6.1). The margin is the locally configured session
+receive window width, independent of cumulative flow-control credit. The
+receiver MUST discard an entry whose attempted sum exceeds this bound,
+preserving its accepted sum, last accepted sequence
+and previous observation. An otherwise accepted entry contributes to the
+sum even when its sample time is unavailable. Both totals and the last
+accepted sequence belong to the attachment and are cleared on retirement or
+replacement by rejoin.
+
+A report creates no pending response state. The per-entry accounting is
+bounded by the number of unretired attachments. A peer's false evidence
+can affect carrier choice only for its own connection.
 
 ---
 
@@ -1111,7 +1260,7 @@ they wait.
     not complete within the join timeout;
   - when a stall has lasted longer than T_fail_p, at least max(2 s, 8 x
     PTO_p) and never below T_suspect_p, while the endpoint has another
-    outbound pipe in the ACTIVE state;
+    outbound pipe in the ACTIVE state that is not held (Section 9.1);
   - when a stall has lasted longer than T_dead_p, at least T_suspect_p and
     at least 1 s, while it has none, that is, when p is the **last pipe** of
     its direction (Section 11 uses "usable" in a narrower sense).
@@ -1237,7 +1386,7 @@ suspect or failed pipe beyond the acknowledged position:
 | PIPE_STATUS | the latest status for the pipe |
 | PIPE_ABANDON | the same frame, until it is acknowledged (retirement waits for that, Section 8.4) |
 | SESSION_EPOCH | an offer: the same bytes until the answer arrives; an answer: the same bytes until it is acknowledged (Section 10.7) |
-| PIPE_ACK, PIPE_PING, PADDING, QX_PING, DATAGRAM, DATAGRAM_ACK, QX_TRANSPORT_PARAMETERS, CONNECTION_CLOSE | nothing |
+| PIPE_ACK, PIPE_QUALITY, PIPE_PING, PADDING, QX_PING, DATAGRAM, DATAGRAM_ACK, QX_TRANSPORT_PARAMETERS, CONNECTION_CLOSE | nothing |
 
  Information sent on a pipe is reinjected from
 that pipe at most once: a pipe that is suspect and later fails does not
@@ -1247,7 +1396,8 @@ is itself lost with the pipe that carried it is reinjected from that pipe in
 turn. If the suspect pipe recovers, copies already re-sent are harmless
 duplicates; queued reinjections that are now acknowledged are dropped.
 
-If no other usable outbound pipe exists, reinjected information waits for a
+Reinjected information is never placed on a held pipe, which is not usable
+(Section 11). If no other usable outbound pipe exists, reinjected information waits for a
 new pipe (and the session may become SUSPENDED, RESUME.md Section 4); when the
 suspect pipe recovers first, the queued reinjections it acknowledges are
 dropped.
@@ -1441,18 +1591,23 @@ After retirement:
 
 An outbound pipe is **live** while it is JOINING, ACTIVE, SUSPECT or
 DRAINING; an inbound pipe is live while it is JOINING or OPEN, that is until
-it ends (STATE_MACHINE.md Section 3.2). When an endpoint has no live
-outbound pipe, or no live inbound pipe:
+it ends (STATE_MACHINE.md Section 3.2). A live pipe is **serving** when it is
+not held (Section 9.1): a held pipe stays live but serves the session in
+neither direction. This is the one definition that RESUME.md Section 4 and
+STATE_MACHINE.md Section 4 use. When an endpoint has no serving outbound
+pipe, or no serving inbound pipe:
 
 - if resume is in use, the session enters SUSPENDED (RESUME.md Section 4);
-- otherwise the session ends: if a live outbound pipe remains, the endpoint
-  sends CONNECTION_CLOSE(NO_VIABLE_PATH) on it and follows SPEC.md Section
-  6.5; if none remains, it closes its carriers without sending anything. In
-  both cases it reports "pipes lost" to its application (SPEC.md Section 6.5
-  rule 4).
+- otherwise the session ends: if a live outbound pipe remains, held or not,
+  the endpoint sends CONNECTION_CLOSE(NO_VIABLE_PATH) on it and follows
+  SPEC.md Section 6.5; if none remains, it closes its carriers without
+  sending anything. In both cases it reports "pipes lost" to its application
+  (SPEC.md Section 6.5 rule 4).
 
 Removing the last pipe in a direction, gracefully or not, therefore suspends
-or closes the session.
+or closes the session, and so does holding the last serving pipe of a
+direction. An endpoint evaluates this condition again whenever a hold takes
+effect, its own or the peer's.
 
 ---
 
@@ -1468,8 +1623,10 @@ PIPE_STATUS Frame {
 }
 ```
 
-- **Status**: 0 available, 1 standby. Other values are a
-  FRAME_ENCODING_ERROR.
+- **Status**: 0 available, 1 standby, 2 held (Section 9.1). Status 2 is
+  valid only when holding is negotiated (Section 9.1); otherwise it is a
+  FRAME_ENCODING_ERROR, and so is any other value. With Status 2 the
+  receiver ignores Priority, which is still a valid variable-length integer.
 - **Priority**: any value of the variable-length integer range (0 to
   2^62 - 1); lower values are preferred, as with route metrics and RFC 9218
   urgency. The default is 0, the most-preferred tier: pipes nobody configured
@@ -1520,7 +1677,7 @@ effective values in force at each decision.
 
 **Tiers.** The non-standby outbound pipes of a direction with the same
 effective priority form a **tier**; lower priorities are the more-preferred
-tiers, and standby pipes come after every tier.
+tiers, and standby pipes come after every tier. Held pipes belong to no tier.
 
 **Joining with a priority.** A joiner states the initial status and
 priority of the acceptor's outbound direction of a new attachment in the
@@ -1547,7 +1704,66 @@ direction follows (draft-ietf-quic-multipath-21 Section 3.3). Once a
 non-standby outbound pipe of that direction is usable again, which for a
 returning or new pipe means once the sender treats it as usable, an endpoint that sent such a
 takeover request MUST send a PIPE_STATUS restoring its configured request
-(Status standby, the same Priority).
+(Status standby, the same Priority). A held pipe never takes over: a hold
+is no reason to send such a takeover request, and none is sent for a held
+attachment.
+
+### 9.1 Held attachments
+
+A **held** attachment stays joined and probed but carries no traffic of the
+session.
+
+**Negotiation.** The `zmux_pipe_hold` transport parameter (0x023f6bbd) has an
+empty value; a non-empty value is a TRANSPORT_PARAMETER_ERROR. It is sent
+only with `zmux_multipath`, and a receiver ignores it when the peer did not
+send `zmux_multipath`. A zmux endpoint sends it whenever it sends
+`zmux_multipath`. Holding is **negotiated** when both endpoints sent it; like
+every transport parameter it holds for the whole session, resumptions
+included (SPEC.md Section 5.2).
+
+**Holding and release.** An endpoint holds an attachment by sending a
+PIPE_STATUS with Status 2 for it, or by joining it with Status 2 in the Hello
+(Section 5.1). The receiver MUST treat its outbound direction of that
+attachment as held, whatever its local settings, and the sender MUST treat
+its own outbound direction of the attachment as held too. An attachment is
+held, in both directions, while either endpoint holds it. Only the holder
+releases its hold, with a later PIPE_STATUS of Status 0 or 1 for the
+attachment, under the sequence rules of Section 9; the receiver of a hold can
+never release it, and a hold never ends by itself. A held attachment that
+lives through a suspension stays held; a rejoin is held only when its Hello
+has Status 2.
+
+**What a held outbound direction carries.** In every state, only the frames
+of this list that rule S1 of Section 11 allows in that state:
+
+- PIPE_PING, sent as Section 7.1 says, also while the session is SUSPENDED;
+- the PIPE_ACK that answers a PIPE_PING received on the same attachment
+  (Section 6.5), encoded as an ordinary snapshot (Section 6.2);
+- PIPE_STATUS and PIPE_ABANDON for its own attachment;
+- CONNECTION_CLOSE as SPEC.md Section 6.5 requires it on every outbound
+  pipe that is not failed;
+- PADDING, also in records that carry nothing else.
+
+It carries no other frame, in particular no STREAM frame (new data, FIN or
+reinjection), no first batch, no DATAGRAM or DATAGRAM_ACK, no credit or
+BLOCKED frame, RESET_STREAM, RESET_STREAM_AT, STOP_SENDING, PRIORITY_UPDATE,
+GOAWAY, SESSION_EPOCH or QX_PING, no PIPE_STATUS or PIPE_ABANDON for another
+attachment, and no additional copy of Section 6.5. Pending PIPE_ACK follows
+Sections 6.3 and 6.5 and RESUME.md Section 4.2. The session's keep-alive
+goes on pipes that are not held, or waits as RESUME.md Section 4.2 says.
+The bounded attempt to send pending
+STREAM data before CONNECTION_CLOSE (SPEC.md Section 6.5) does not use a held
+pipe. Return frames for an attachment the acceptor holds from its first
+byte, because the Hello has Status 2 or because it will hold it, carry no
+STREAM or DATAGRAM frame.
+
+A held pipe is neither usable (Section 11) nor serving (Section 8.5). Its
+suspicion and failure follow Section 7.1 as for any pipe.
+
+**Receiving on a held attachment.** Frames the peer sent before the hold
+took effect at it, or that were in flight, can still arrive. A receiver MUST
+process every valid frame that arrives on a held attachment as it would on
+any other; such a frame is not an error.
 
 ---
 
@@ -1615,14 +1831,11 @@ nor accepts a join (Section 3.3).
   responder's inbound carrier. A carrier that is a stream of a connection
   (a QUIC stream) exports from that connection's TLS handshake. An
   endpoint reads the value once, no later than when it processes the peer's
-  transport parameters. The handshake of every carrier that contributes to
-  the value must have completed by then; parameters arriving through one
-  half of a split bootstrap or in early data do not imply that. When the
-  peer's parameters arrive as carrier early data before the carrier
-  handshake gives the exporter, the receiver holds them until the handshake
-  completes; only the reading of that carrier waits, and a failed handshake
-  is a carrier failure. An endpoint whose read otherwise fails when the
-  exporter is selected closes the session with INTERNAL_ERROR. For a split bootstrap (SPEC.md Section 6.1.1) over two
+  transport parameters. The core processes them only after the handshake of
+  every carrier of pipe pair 0 is complete (SPEC.md Section 6.1, carrier
+  handshake completion), so the value is readable by then. An endpoint whose
+  read fails when the exporter is selected closes the session with
+  INTERNAL_ERROR. For a split bootstrap (SPEC.md Section 6.1.1) over two
   connections, the exporter value is the 64-byte concatenation of the
   exporters of the uplink carrier and the downlink carrier, in that order,
   so that the session secret binds both carriers of the pair. When both
@@ -1726,10 +1939,8 @@ Each carrier of a session has a record mode, fixed by its handshake:
   key.
 - **Locators.** A locator identifies a session to anyone who sees a Hello, since it is in
   its plaintext head, and links the carriers joined with it, that is those of one epoch
-  and of the exchange that ends it (Section 10.7). An acceptor whose reject policy closes
-  unknown Locators at once makes a Locator guessable from timing unless at least 8 random
-  bytes follow its instance identifier in every locator, a new one of an epoch included;
-  it puts them there.
+  and of the exchange that ends it (Section 10.7). When the reject policy closes
+  unknown Locators at once, the random tail in Section 3.1 limits guessing based on timing.
 - **Forward secrecy.** Every join runs a key exchange, so its record keys and exporter
   have forward secrecy, while its first batch and return frames do not: the consequences
   of a leaked epoch secret are those of secure-carrier/SPEC.md Section 11.5.
@@ -1774,8 +1985,9 @@ through Locator, and the shared secrets of the exchange:
 Both use SHA-256; `session_crypto` is that of Section 3.7 and `Combine` that of
 secure-carrier/SPEC.md Section 11.6.
 
-**Retransmission.** O, the end that sent the offer, repeats it on each new pipe and once
-per probe interval of each pipe (Section 7.1) until the answer arrives. A, the other end,
+**Retransmission.** O, the end that sent the offer, repeats it on each new pipe that is
+not held and once per probe interval of each pipe that is not held (Section 7.1) until
+the answer arrives. A, the other end,
 repeats its answer the same way until a PIPE_ACK acknowledges a record that carried it. A
 repeated offer or answer MUST be the same bytes as the first, since both bodies enter the
 derivation: an endpoint keeps the encoding of its offer or answer. The frame is
@@ -1837,7 +2049,8 @@ The scheduler decides, whenever an outbound pipe can accept bytes, which
 frames to put on it. The receiver cannot observe the policy, so policies are
 local; these rules are normative for every multipath sender, and an endpoint
 that schedules differently within them interoperates. This document uses
-these terms: a pipe is **usable** when it is ACTIVE and the sender's own
+these terms: a pipe is **usable** when it is ACTIVE, not held (Section 9.1),
+and the sender's own
 policy lets it take new stream data at all (a sender may hold back a pipe that
 just joined or returned, or on which data was reinjected opportunistically, Section 7.5.1, while it has
 another); it is **eligible** when, among the usable pipes, the sender's tier
@@ -1855,12 +2068,14 @@ gating lets it take the next chunk: pipes of a less-preferred tier (Section
   | FAILED, CLOSED | nothing |
 
   SUSPECT and DRAINING pipes are a last resort: an endpoint puts a frame on
-  one only when it has no ACTIVE outbound pipe, or when the frame
+  one only when it has no ACTIVE outbound pipe that is not held, or when the frame
   concerns that pipe (its PIPE_PING, the PIPE_ABANDON of its own
   attachment), or as the additional copies of PIPE_ACK and credit frames
   that Section 6.5 describes. A frame sent there is not reinjection. Which
   ACTIVE pipes may take new stream data is further restricted by
   tier gating (S2).
+- S1a. A held outbound direction carries, in every state, only what its S1
+  row and the list of Section 9.1 both allow.
 - S2. The sender MUST apply tier gating to new stream data, original
   datagrams, reinjected information and opportunistic copies. The exceptions
   are the first batch under S1, the placement under S7, and proactive copies
@@ -1881,7 +2096,9 @@ gating lets it take the next chunk: pipes of a less-preferred tier (Section
   its opening frame, the sender MUST dispatch at most one copy of each
   associated datagram. It MUST dispatch that copy after the opening frame
   on a pipe that carried the opening frame or its reinjection, even if
-  that pipe belongs to a less preferred tier. Using a carrier channel or
+  that pipe belongs to a less preferred tier, unless that pipe is held; the
+  datagram then follows EXTENSIONS.md Section 6.5 as if no pipe were
+  available. Using a carrier channel or
   another lane on the same pipe can still reorder arrivals. After
   confirmation, Section 7.5.2 governs extra copies.
 
@@ -1910,7 +2127,7 @@ gating lets it take the next chunk: pipes of a less-preferred tier (Section
   copy received closes the session, so a close without error or an
   application close first waits until a PIPE_ACK covers every
   ack-eliciting record written on every lane, bounded by the linger
-  timeout; meanwhile acknowledgement, failure detection and reinjection
+  timeout and ended once no inbound lane remains; meanwhile acknowledgement, failure detection and reinjection
   go on (SPEC.md Section 6.5).
 - **Datagrams**: never reinjected; lost with their pipe (EXTENSIONS.md
   Section 6.5).

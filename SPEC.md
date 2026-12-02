@@ -69,8 +69,7 @@ mention of "packet acknowledgement" according to Section 7.4.
 SRTT, where a session-level rule uses it (Sections 4.5 and 6.5, EXTENSIONS.md
 Section 3.3), is the largest smoothed RTT among the
 session's live outbound pipes (JOINING, ACTIVE, SUSPECT or DRAINING);
-failed pipes do not count. Outside multipath
-sessions, where zmux takes no RTT samples of its own, it is an estimate from
+failed pipes do not count. In sessions without PIPE_ACK, it is an estimate from
 QX_PING or the carrier when the implementation has one. When no estimate
 exists it is 333 ms (RFC 9002 Section 6.2.2).
 
@@ -104,8 +103,8 @@ exists it is 333 ms (RFC 9002 Section 6.2.2).
   use (Section 5.5). In any other session there is exactly one pipe in each
   direction.
 - **Plain QMux peer**: a peer that sends none of the zmux transport parameters.
-- **Ack-eliciting frame**: any frame other than PADDING, PIPE_ACK, DATAGRAM_ACK
-  and CONNECTION_CLOSE.
+- **Ack-eliciting frame**: any frame other than PADDING, PIPE_ACK, PIPE_QUALITY,
+  DATAGRAM_ACK and CONNECTION_CLOSE.
 - **Release (of a stream)**: the moment the local application gives up its
   handle to a stream, after which the endpoint will never deliver data or
   events for that stream to the application (Section 7.6).
@@ -386,9 +385,10 @@ With message framing:
 | QX_PING | 0x348c67529ef8c7bd-0x348c67529ef8c7be | QMux-02 4.3 | always |
 | GOAWAY | 0x1911f43e | EXTENSIONS.md 3 | `zmux_goaway` in use |
 | PRIORITY_UPDATE | 0x073d08cf | EXTENSIONS.md 5 | `zmux_priority` in use |
-| DATAGRAM_ACK | 0x28bbd99f | EXTENSIONS.md 6.10 | same zmux family and the reporting endpoint advertised a positive `max_datagram_frame_size` |
+| DATAGRAM_ACK | 0x28bbd99f | EXTENSIONS.md 6.10 | both sent `zmux_datagram_family` and the reporting endpoint advertised a positive `max_datagram_frame_size` |
 | PIPE_ACK | 0x0b2b3eeb | MULTIPATH.md 6 | `zmux_multipath` or `zmux_pipe_ack` in use |
-| PIPE_LANE | 0x3a05a1c9 | MULTIPATH.md 5.8 | lanes available toward the receiver (MULTIPATH.md 3.6); first frame of a lane only, its first record holding nothing else but PADDING |
+| PIPE_QUALITY | 0x0d869ed8 | MULTIPATH.md 6.7 | peer-reported receive quality in use |
+| PIPE_LANE | 0x3a05a1c9 | MULTIPATH.md 5.8 | lanes available toward the receiver (MULTIPATH.md 3.6); first frame of a lane only; the sender may add only PADDING (receiver discard rule in MULTIPATH.md 6.7) |
 | PIPE_PING | 0x269b43e6 | MULTIPATH.md 6.4 | `zmux_multipath` in use |
 | PIPE_ABANDON | 0x23b35b74 | MULTIPATH.md 8 | `zmux_multipath` in use |
 | PIPE_STATUS | 0x227b2811 | MULTIPATH.md 9 | `zmux_multipath` in use |
@@ -645,9 +645,12 @@ ignore them (QMux-02 Section 5.1).
 | zmux_multipath | 0x30dc2978 | MULTIPATH.md 3 |
 | zmux_ack_threshold | 0x2762c7e5 | MULTIPATH.md 3 |
 | zmux_pipe_ack | 0x34b47621 | MULTIPATH.md 3.5 |
+| zmux_ack_time | 0x3746be20 | MULTIPATH.md 6.2 |
+| zmux_peer_quality | 0x0e078660 | MULTIPATH.md 6.7 |
 | zmux_max_ack_delay | 0x17fa1ed6 | MULTIPATH.md 3 |
 | zmux_max_lanes | 0x27856ef0 | MULTIPATH.md 3.6 |
 | zmux_session_crypto | 0x026f24b5 | MULTIPATH.md 3.7 |
+| zmux_pipe_hold | 0x023f6bbd | MULTIPATH.md 9.1 |
 | zmux_resume | 0x0d5778ce | RESUME.md 3 |
 
 ### 5.5 Protocol family and features in use
@@ -661,13 +664,13 @@ EXTENSIONS.md before applying any application frame, including one in the
 same record.
 
 - A validated block containing `zmux_datagram_family` identifies the peer as
-  belonging to the same zmux family. So does one containing the retired
-  `zmux_datagram_flows`, with which datagrams are not in use (EXTENSIONS.md
-  Section 6.2).
+  belonging to the same zmux family.
+- A validated block containing zmux evidence but not `zmux_datagram_family`,
+  whether or not it contains the retired `zmux_datagram_flows`, also
+  identifies the same family, with which datagrams are not in use
+  (EXTENSIONS.md Section 6.2).
 - A validated block containing no zmux evidence identifies a plain QMux peer
   (Section 13).
-- A block with any zmux evidence and neither parameter identifies an
-  incompatible peer. The receiver MUST close with TRANSPORT_PARAMETER_ERROR.
 
 Only same-family peers use the zmux features below. Family identification
 is fixed for the lifetime of the session.
@@ -687,6 +690,7 @@ frames and neither applies its rules; its frames are unknown frames (Section
 | native datagram channels and channel padding | EXTENSIONS.md Section 6.8 |
 | multipath | both sent `zmux_multipath` and their secret flags select a secret source (MULTIPATH.md 10.1) |
 | pipe acknowledgement | both sent `zmux_pipe_ack` and multipath is not in use (MULTIPATH.md 3.5) |
+| peer-reported receive quality | MULTIPATH.md Section 6.7 |
 | lanes, toward one endpoint | that endpoint sent `zmux_max_lanes` greater than 1, and multipath or pipe acknowledgement is in use (MULTIPATH.md 3.6; one-directional: the other endpoint may open lanes, the announcing one only as the other's value allows) |
 | resume | multipath is in use, both sent `zmux_resume`, and at least one Session Locator is non-empty (RESUME.md 3) |
 
@@ -738,6 +742,87 @@ Section 2.1) and even pipe identifiers (MULTIPATH.md Section 4.1).
    its handshake timeout. It closes the carrier without
    sending CONNECTION_CLOSE and reports a handshake timeout locally.
 
+**Carrier handshake completion.** A carrier is **complete** when every
+handshake layer below the zmux core is complete, each in the sense of
+[RFC9001] Section 4.1.1: the endpoint has sent its last handshake message
+(for TLS, its Finished) and verified the peer's. A layer without a handshake
+is complete when it connects. This is the one gate on carrier input:
+
+1. A carrier adapter MUST NOT deliver a carrier's bytes to the zmux core, or
+   to a listener's classification and pairing (Sections 6.1.1 and 13.2,
+   MULTIPATH.md Section 5.5), before the carrier is complete. The gate is
+   the same for every carrier the listener classifies: a bootstrap carrier, a
+   split-bootstrap half and a join carrier alike. A session starts only once
+   every carrier of pipe pair 0 is complete. A carrier whose handshake is
+   pending counts against the listener's bounds of MULTIPATH.md Section 5.6,
+   per source and in total, as a carrier of its own; it holds no unpaired
+   slot of Section 6.1.1.
+2. Bytes that arrive before completion, such as carrier early data, are
+   buffered within the carrier's own early-data limit and the handshake
+   timeout: for TLS, the `max_early_data_size` of the earlier NewSessionTicket
+   the client resumes from, not of this handshake ([RFC8446] Section 4.2.10);
+   for QUIC, the remembered flow-control limits, since QUIC requires
+   `max_early_data_size` 0xffffffff ([RFC9001] Section 4.6.1). They are
+   released in order at completion. If the handshake fails they are dropped
+   with the carrier.
+3. Before completion an endpoint MUST NOT send zmux bytes in response to
+   carrier input. Errors in early input are detected and acted on only at
+   completion, when the bytes are processed. What an initiator itself sends
+   as carrier early data is governed by Section 6.1.2.
+4. The server side of the carrier handshake (the endpoint that answers it,
+   whatever its zmux role), on a bidirectional bootstrap carrier at a
+   listener that accepts new sessions, MUST send its own
+   QX_TRANSPORT_PARAMETERS at the earliest point at which the carrier, the
+   adapter's underlying stack, lets it write and the handshake metadata its
+   session configuration depends on is known: after the ClientHello as TLS
+   1.3 or QUIC half-RTT data, after secure-carrier message 1 as message 2
+   data (Profiles 1 and 3), and otherwise as the first bytes at completion.
+   The point is fixed by the stack, not configurable, and is the same whether
+   or not the listener selects its session configuration per peer. The block
+   MAY depend on the handshake metadata a per-peer configuration selects by
+   (server name, application protocol, source address, the secure-carrier
+   peer or PSK identity) and on local configuration and local randomness
+   (the Session Nonce, Session Locator and Lane Key included); it MUST depend
+   on no carrier early data and on no zmux byte, so sending it never
+   reveals whether early input was processed; handshake metadata is not
+   early input, since the carrier handshake itself carries it. The block, about 150 bytes, is
+   within QUIC's three-times anti-amplification limit ([RFC9000] Section 8.1)
+   and amplifies nothing on TCP or TLS. A split-bootstrap downlink
+   sends the parameters after pairing, once it is complete (Section 6.1.1
+   step 4). A listener that also accepts joins follows Section 13.2 rule 7.
+   On a carrier whose adapter answers with an HTTP response (an HTTP request
+   or upgrade carrier), zmux bytes may only follow the adapter's success
+   response head (101 or 2xx, as for HTTP upgrade carriers below), so the
+   earliest point is immediately after that head: the parameters are the
+   first body bytes. A carrier the adapter refuses carries only the refusal
+   status and no zmux bytes.
+   Once a listener has sent its parameters on a carrier, the peer may treat
+   the session as established. If the listener then shuts down, or drops the
+   carrier before a session exists on it, it MUST first send
+   CONNECTION_CLOSE with NO_ERROR, within the linger and close bounds of
+   Section 6.5, queued behind a first write that is still blocked, and then
+   close the carrier; when the bound expires it closes the carrier.
+   Because the peer may join as soon as it has the parameters, a listener
+   that accepts joins MUST register the session's Locator as pending before it
+   writes parameters carrying that Locator, so a join never names a Locator
+   the listener does not yet hold. A join naming a pending Locator waits,
+   within the join's handshake timeout, until the session is confirmed (the
+   peer's first record is accepted on the carrier) or its presentation is
+   dropped (refused, failed, unverified, or the listener closes). When it is
+   dropped, waiting and later joins naming that Locator are refused at once.
+   A pending Locator admits no pipe until confirmation.
+5. A handshake that fails before completion closes the carrier without
+   CONNECTION_CLOSE. No session exists for it: the endpoint reports a
+   handshake failure locally, as for the handshake timeout of Section 6.1 step 4.
+
+So the core never processes parameters before the carrier is complete, and
+the exporter (MULTIPATH.md Section 10.2) is always readable by then. Since
+rule 3 restricts only replies, these rules change nothing on the wire: a peer
+sees the same bytes and at most a later reply to its early data. An extension
+could process early input before completion. Such an extension, negotiated
+per peer, relaxes this gate and Section 6.1.2's remembered-zmux prohibition,
+and defines its own pre-completion rules.
+
 **HTTP upgrade carriers.** A responder that accepts a WebSocket or
 WebTransport upgrade for zmux MUST send the carrier protocol's successful
 HTTP response before sending any zmux bytes. This is 101 for a WebSocket
@@ -755,9 +840,8 @@ handshake, it MUST close the upgraded WebSocket or WebTransport session
 using the carrier protocol. Section 6.5 governs closing an established
 zmux session.
 
-Over TLS, the responder SHOULD send its QX_TRANSPORT_PARAMETERS in the same
-flight as its TLS Finished message so that the initiator does not wait an
-extra round trip (QMux-02 Section 4.2). A listener that accepts both new
+The server's parameters go out as rule 4 of carrier handshake completion
+says. A listener that accepts both new
 sessions and joins on one endpoint does the same: a joiner discards a
 QX_TRANSPORT_PARAMETERS record that leads the inbound direction of a join
 carrier (Section 13.2 rule 7).
@@ -777,9 +861,12 @@ session, as below, or carry a Join, in which case the Hello takes the place of
 the first record, the responder its Reply (MULTIPATH.md Section 5.3), and the token
 is used in the same way:
 
-1. The initiator chooses 16 random bytes, the pairing token, and its carrier
-   adapter sends it out of band with both carriers, in a field the two
-   adapters agree on, never where intermediaries commonly log it.
+1. The initiator MUST generate a 16-byte pairing token. When the endpoints
+   agree on an instance prefix, it MUST occupy at most the first 8 bytes.
+   The initiator MUST fill the remaining bytes from a cryptographically
+   secure random source. Its carrier adapter sends the token out of band
+   with both carriers, in a field the two adapters agree on, never where
+   intermediaries commonly log it.
 2. The initiator writes its first record (QX_TRANSPORT_PARAMETERS) on the
    uplink as soon as it is writable.
 3. The responder's listener holds the first carrier of a pair, with at most
@@ -804,6 +891,13 @@ bidirectional carrier SHOULD bootstrap on it and add pipes with
 authenticated joins (MULTIPATH.md Section 5) instead. The session secret
 derived after establishment (MULTIPATH.md Section 10) protects every later
 join, but not the bootstrap pair itself.
+
+The listener pairs a carrier only after its own handshake is complete
+(Section 6.1, carrier handshake completion). Until then an incomplete carrier
+holds no unpaired slot (it counts
+against the bounds of MULTIPATH.md Section 5.6 as rule 1 says); its token is
+not looked at, it is not the third carrier of a pair, and its failure closes
+no other carrier.
 
 #### 6.1.2 Early data
 
@@ -830,7 +924,10 @@ on carrier early application frames from a same-family peer. The carrier's repla
 early data (RFC 8446 Section 8).
 
 The sender MUST treat application data refused by the carrier's 0-RTT verdict
-as unsent and repeat the bootstrap after the carrier handshake. It sends
+as unsent and repeat the bootstrap after the carrier handshake. The same holds
+for its QX_TRANSPORT_PARAMETERS: an initiator that sent them as carrier early
+data that the carrier then rejects treats them as unsent and sends them again,
+first, once the handshake is complete. It sends
 stream data again only after processing the peer's current parameters.
 If plain QMux early data was sent and the current peer identifies itself as
 zmux, the sender MUST close with TRANSPORT_PARAMETER_ERROR. QMux-02 and
@@ -1035,7 +1132,10 @@ limits (Section 8.3). An endpoint that closes a session:
    record on every lane of every outbound pipe that is not failed, as the
    peer closes on the first copy it reads. The endpoint waits at most the
    linger timeout of step 3, and less if the peer's CONNECTION_CLOSE
-   arrives first. Meanwhile it accepts no new stream data, but keeps its
+   arrives first. The wait also ends as soon as no inbound lane remains
+   (every inbound pipe has ended, or there is none), as no PIPE_ACK can
+   then arrive; CONNECTION_CLOSE then goes out at once on every pipe that
+   still takes it. Meanwhile it accepts no new stream data, but keeps its
    pipes working: it processes what it receives, sends PIPE_ACK (MULTIPATH.md Section 6) and
    its other pipe frames, detects pipe failures, and
    sends what it reinjects from a pipe that fails (MULTIPATH.md Section 7),
@@ -1528,7 +1628,7 @@ a compliant peer is never closed for its normal traffic, whatever the
 implementation (RFC 9000 Section 21.9; QMux-02 Section 12.2).
 
 The budget counts frames, not bytes. Frames whose cost is the cost of reading
-their bytes (DATAGRAM, PIPE_ACK, PADDING, including a record that consists
+their bytes (DATAGRAM, PIPE_ACK, PIPE_QUALITY, PADDING, including a record that consists
 only of PADDING frames and an empty message of a message-framed carrier,
 Section 3.4) are not charged; the carrier's rate bounds them.
 
@@ -1648,6 +1748,7 @@ Extension points are exercised so that they do not ossify [RFC9170]:
 | pending response state | Section 9.2 |
 | received datagrams not yet read | queue limits in datagrams and a session-wide byte limit, which also covers datagrams held for streams not yet opened; excess datagrams are dropped (EXTENSIONS.md Section 6.5) |
 | pipes | at most max_pipes + H unretired attachments joined by the peer (MULTIPATH.md Section 5.4 step 9, Section 8.4), which bounds PIPE_ACK snapshots (split across frames when needed), and the replay window for IDs without attachment state (MULTIPATH.md Section 4.3) |
+| early bytes before carrier handshake completion | the carrier's early-data limit and the handshake timeout (Section 6.1) |
 | unauthenticated carriers (pending joins, unpaired split-bootstrap carriers) | per-listener, per-session and per-source counts and the first-record timeout (MULTIPATH.md Section 5.6, Section 6.1.1) |
 | retained data for reinjection | the peer's flow-control limits and a local retransmit budget |
 | suspended sessions | count and total buffered bytes, retained and received (RESUME.md Section 9) |
@@ -1713,7 +1814,7 @@ PIPE_ABANDON as ZMUX_PIPE_FAILED.
 | frame type not minimally encoded | PROTOCOL_VIOLATION |
 | QX_TRANSPORT_PARAMETERS anywhere but first on a bootstrap pipe, with a valid parameter block | PROTOCOL_VIOLATION |
 | QX_TRANSPORT_PARAMETERS anywhere but first on a bootstrap pipe, with a parameter block that is not valid (any condition of the next row) | TRANSPORT_PARAMETER_ERROR |
-| transport parameter duplicate, prohibited, retired, malformed, out of range, missing its required companion or incompatible family (Section 5.5) | TRANSPORT_PARAMETER_ERROR |
+| duplicate or prohibited transport parameter, malformed or out-of-range value, or missing required companion (Sections 5.2 and 5.5) | TRANSPORT_PARAMETER_ERROR |
 | stream opened beyond the limit | STREAM_LIMIT_ERROR |
 | frame for an unopened local stream or wrong direction | STREAM_STATE_ERROR |
 | RESET_STREAM_AT changes error code | STREAM_STATE_ERROR |
@@ -1817,13 +1918,14 @@ A zmux endpoint whose peer is a plain QMux peer is a QMux-02 endpoint:
 7. **Transport parameters of a shared listener.** QMux-02 Section 4.2
    requires each endpoint to send its QX_TRANSPORT_PARAMETERS as soon as the
    carrier is available. A listener that accepts both new sessions and pipe
-   joins on one endpoint does not know yet whether a new carrier starts a
-   session or a join (MULTIPATH.md Section 5.5). It SHOULD send its
-   parameters at once all the same, over TLS 1.3 with its Finished flight
-   (Section 6.1): when the carrier turns out to be a join, the joiner
-   discards that leading record (MULTIPATH.md Section 5.7 step 3) and the
-   acceptor counts its outbound position from the end of it (MULTIPATH.md
-   Section 5.4 step 8). A listener MAY instead wait until the first record's prefix shows a session start; that is a bounded exception to the QMux-02 MUST.
+   joins on one endpoint does not know yet whether a new bidirectional
+   carrier starts a session or a join (MULTIPATH.md Section 5.5). It MUST
+   send its parameters on it all the same, at the point rule 4 of carrier
+   handshake completion (Section 6.1) gives: when the carrier turns out to
+   be a join, the joiner discards that leading record (MULTIPATH.md Section
+   5.7 step 3) and the acceptor counts its outbound position from the end of
+   it (MULTIPATH.md Section 5.4 step 8). A listener that accepts only joins
+   sends no parameters on a join carrier.
 8. **Bounded exception: idle timer and keep-alive.** QMux-02 Section 7.1
    restarts the idle timer on every record sent. A zmux endpoint does not
    restart it for a sent record that carries only QX_PING requests and
@@ -1858,6 +1960,9 @@ identifiers. Without TLS, the first-record check of Section
 6.2 applies to both kinds of peer: a plain QMux peer's first record is also
 QX_TRANSPORT_PARAMETERS.
 
+Raw QUIC uses the identifiers of Section 6.2. The `h3` identifier is the
+HTTP/3 ALPN for zmux carried over HTTP/3 or WebTransport.
+
 On carriers without TLS, some QMux implementations negotiate the application
 protocol with an `application_protocols` transport parameter
 (0x3d4f9c2a8b1e6075, a list of length-prefixed names). zmux does not define
@@ -1875,8 +1980,10 @@ semantics. Section 13.2 governs operation with plain QMux peers.
 Extensions allocate codepoints and define gates as REGISTRY.md Section 2
 describes. Existing frame types keep their encoding. A family may specify
 the contents of an otherwise opaque field between endpoints of that family.
-Transport parameters are fixed at bootstrap. The family parameter identifies
-the protocol family and does not select between encodings within it.
+Endpoints select optional features using the capabilities advertised at
+bootstrap, independently of library release numbers. Transport parameters are
+fixed for the session. Section 5.5 defines how a receiver identifies the
+family, including when the peer omits the datagram family parameter.
 
 zmux follows draft-ietf-quic-qmux-02 and
 draft-ietf-quic-reliable-stream-reset-11, whose wire format is identical to
@@ -1911,6 +2018,7 @@ carriers; these are deployment policy.
 ### 15.1 Normative
 
 - [RFC9000] QUIC: A UDP-Based Multiplexed and Secure Transport, May 2021.
+- [RFC9001] Using TLS to Secure QUIC (Section 4.1.1, handshake complete).
 - [QMUX-02] K. Oku et al., QMux, draft-ietf-quic-qmux-02, 6 July 2026.
 - [RSA-11] M. Seemann, K. Oku, QUIC Stream Resets with Partial Delivery,
   draft-ietf-quic-reliable-stream-reset-11, 6 September 2026.

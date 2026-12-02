@@ -15,12 +15,12 @@ from zmuxwire.preamble import decode_datagram_data  # noqa: E402
 from zmuxwire.tracedsl import (STREAM, RESET, RESET_AT, STOP, MAX_DATA, MAX_STREAM_DATA,  # noqa
                                MAX_STREAMS, DATA_BLOCKED, STREAM_DATA_BLOCKED, STREAMS_BLOCKED,
                                CLOSE, PING, PONG, PADDING, DATAGRAM, ZDATAGRAM, DATAGRAM_ACK, GOAWAY, PRIO, PIPE_ACK,
-                               PIPE_PING, PIPE_ABANDON, PIPE_STATUS, PIPE_LANE,
+                               PIPE_QUALITY, PIPE_PING, PIPE_ABANDON, PIPE_STATUS, PIPE_LANE,
                                SESSION_EPOCH, TP, RAW, pre)
 from zmuxwire.varint import encode_varint as V  # noqa: E402
 
 TE, AE = R.transport_error, R.app_error
-ALL_GATES = {g for f in R.FRAME_TYPES if f.get("gate")
+ALL_GATES = {g for f in R.FRAME_TYPES if f.get("gate") and f["name"] != "PIPE_QUALITY"
              for g in ((f["gate"],) if isinstance(f["gate"], str) else f["gate"])}
 ACK_T = R.frame_by_name("PIPE_ACK")["first"]
 LANE_T = R.frame_by_name("PIPE_LANE")["first"]
@@ -291,7 +291,7 @@ def corpus():
 
     def ok(cid, frame, gates=None, note="", limits=None, datagram_data=None):
         b = F.encode_frame(frame)
-        e = {"id": cid, "kind": "frame", "gates": sorted(gates or ALL_GATES),
+        e = {"id": cid, "kind": "frame", "gates": sorted(ALL_GATES if gates is None else gates),
              "hex": b.hex(), "frame": F.to_json(frame), "note": note}
         if limits:
             e["limits"] = limits
@@ -299,14 +299,14 @@ def corpus():
             e["datagram_data"] = F.to_json(datagram_data)
         valid.append(e)
 
-    def ok_non_minimal(cid, hexbytes, frame, note=""):
-        valid.append({"id": cid, "kind": "frame", "gates": sorted(ALL_GATES),
+    def ok_non_minimal(cid, hexbytes, frame, note="", gates=ALL_GATES):
+        valid.append({"id": cid, "kind": "frame", "gates": sorted(gates),
                       "hex": hexbytes.hex(), "frame": F.to_json(frame), "non_minimal": True,
                       "note": note})
 
-    def okrec(cid, frames, note=""):
+    def okrec(cid, frames, note="", gates=ALL_GATES):
         b = F.encode_record(frames)
-        valid.append({"id": cid, "kind": "record", "gates": sorted(ALL_GATES), "hex": b.hex(),
+        valid.append({"id": cid, "kind": "record", "gates": sorted(gates), "hex": b.hex(),
                       "record": F.to_json(frames), "note": note})
 
     def bad(cid, hexbytes, error, kind="frame", gates=None, note="", limits=None):
@@ -432,6 +432,8 @@ def corpus():
                {"id": "zmux_pipe_ack", "value": None},
                            {"id": "zmux_max_lanes", "value": D.lanes(258, EXAMPLE_LANE_KEY)}]),
        note="the default of 258 lanes and a Lane Key, with pipe acknowledgement")
+    ok("tp-zmux-without-family", TP([{"id": "zmux_pipe_ack", "value": None}]),
+       note="zmux evidence without the family parameter: the family, without datagrams")
     ok("tp-multipath-locator-255",
        TP([{"id": "zmux_datagram_family", "value": None},
                {"id": "zmux_multipath", "value": {"flags": 4, "nonce": bytes(16), "locator": b"L" * 255}},
@@ -451,10 +453,52 @@ def corpus():
     ok("priority-default", PRIO(0, 1, 3, False))
     ok("priority-u7-inc", PRIO(9, 1 << 40, 7, True))
     ok("pipe-ack-1", PIPE_ACK((0, 0, 0)))
+    ok("pipe-ack-time", PIPE_ACK((0, 4096, 250), ack_time=(1 << 40) + 12345),
+       gates=ALL_GATES | {"zmux_ack_time"}, note="with zmux_ack_time in use, ACK Time leads")
     ok("pipe-ack-3", PIPE_ACK((0, 1000, 25000), (2, 1 << 40, 0), (5, 7, 1)))
     ok("pipe-ack-lanes", PIPE_ACK((0, 0, 1000, 0), (0, 1, 70, 0), (0, 3, 5, 0), (2, 0, 9, 0)),
        note="lanes of pipe 0 in increasing order before pipe 2; a snapshot may omit a lane "
             "(here lane 2) whose position has not changed")
+    quality_gates = {"zmux_peer_quality", "zmux_multipath"}
+    one = dict(pipe=3, interval_us=250000, report_delay_us=50000, delivered=30000,
+               load=4, flags=1, sent=100, lost=0)
+    two = dict(pipe=5, interval_us=125000, report_delay_us=75000, delivered=1200,
+               load=2, flags=0)
+    three = dict(pipe=7, interval_us=1000000, report_delay_us=125000, delivered=0,
+                 load=9, flags=0)
+    pq_one = PIPE_QUALITY(1, one)
+    pq_batch = PIPE_QUALITY(1, one, two, three)
+    ok("pq-tp", TP([dict(id="zmux_peer_quality", value=None)]), gates=set(),
+       note="the parameter item is 8e07866000")
+    ok("pq-one", pq_one, gates=quality_gates)
+    ok("pq-batch", pq_batch, gates=quality_gates,
+       note="the codec preserves Load 9, which the receiver projects as Unknown")
+    okrec("pq-record", [PIPE_ACK((0, 100, 0)), pq_batch, PADDING()], gates=quality_gates)
+    okrec("pq-record-timed", [PIPE_ACK((0, 100, 0), ack_time=1000000), pq_batch],
+          gates=quality_gates | {"zmux_ack_time"})
+    okrec("pq-record-single-pipe", [PIPE_ACK((0, 100, 0)), PIPE_QUALITY(1, dict(one, pipe=0))],
+          gates={"zmux_peer_quality", "zmux_pipe_ack"})
+    okrec("pq-record-with-data", [STREAM(1, b"data", off=1200), pq_batch], gates=quality_gates,
+          note="a data record carries the report without a PIPE_ACK")
+    okrec("pq-record-before-ack", [pq_batch, PIPE_ACK((0, 100, 0))], gates=quality_gates)
+    ok("pq-invalid-entry", PIPE_QUALITY(1, dict(one, lost=101), two, three),
+       gates=quality_gates, note="Lost above Sent decodes; the session discards only that entry")
+    ok("pq-max-integers", PIPE_QUALITY((1 << 62) - 1, dict(one, report_delay_us=(1 << 62) - 1)),
+       gates=quality_gates)
+    quality_type = V(R.PIPE_QUALITY_TYPE)
+    one_wire = F.encode_frame(pq_one)
+    ok_non_minimal("pq-non-minimal-field", quality_type + V(1, 2) + one_wire[5:], pq_one,
+                   note="only Frame Type requires shortest encoding", gates=quality_gates)
+    min_entry = dict(interval_us=1, report_delay_us=0, delivered=0, load=0, flags=0)
+    entries = [dict(min_entry, pipe=pipe) for pipe in range(1178)]
+    entries[0]["report_delay_us"] = 16384
+    at_cap = PIPE_QUALITY(1, *entries)
+    assert len(F.encode_frame(at_cap)) == R.PIPE_QUALITY_MAX_SIZE
+    ok("pq-max-size", at_cap, gates=quality_gates)
+    entries = [entries[0], dict(entries[1], report_delay_us=64), *entries[2:]]
+    over_cap = F.encode_frame(PIPE_QUALITY(1, *entries))
+    assert len(over_cap) == R.PIPE_QUALITY_MAX_SIZE + 1
+    bad("pq-above-max-size", over_cap, "FRAME_ENCODING_ERROR", gates=quality_gates)
     ok("pipe-lane", PIPE_LANE(2, 1, EXAMPLE_LANE_KEY))
     ok("pipe-lane-max", PIPE_LANE((1 << 62) - 1, (1 << 62) - 1, bytes([0xff]) * 16),
        note="any Lane decodes; one at or above the receiver's Max Lanes is a "
@@ -468,6 +512,8 @@ def corpus():
     ok("pipe-status-standby-priority-5", PIPE_STATUS(2, 7, "standby", 5))
     ok("pipe-status-priority-1000", PIPE_STATUS(4, 1, "available", 1000),
        note="priorities need not be small or consecutive")
+    ok("pipe-status-held", PIPE_STATUS(3, 4, "held", 0), gates=ALL_GATES | {"zmux_pipe_hold"},
+       note="Status 2 (held) once zmux_pipe_hold is negotiated; Priority is ignored")
     ok("pipe-status-priority-max", PIPE_STATUS(6, 2, "standby", (1 << 62) - 1),
        note="the largest variable-length integer: every priority value is valid")
     ok("pipe-abandon-max-id", PIPE_ABANDON((1 << 62) - 1, 0),
@@ -514,6 +560,8 @@ def corpus():
     bad("priority-reserved-bits", V(0x073D08CF) + V(0) + V(1) + b"\x61", FE)
     bad("priority-truncated", V(0x073D08CF) + V(0) + V(1), FE)
     bad("pipe-ack-empty", V(ACK_T) + V(0), FE)
+    bad("pipe-ack-time-not-in-use", F.encode_frame(PIPE_ACK((0, 4096, 250), ack_time=4096)), FE,
+        note="without zmux_ack_time the ACK Time is read as Entry Count and the entries run short")
     bad("pipe-ack-duplicate-entry", F.encode_frame(PIPE_ACK((0, 0, 1, 0), (0, 0, 2, 0))), FE,
         note="pipe 0 lane 0 twice")
     bad("pipe-ack-unordered", F.encode_frame(PIPE_ACK((2, 0, 1, 0), (0, 0, 1, 0))), FE,
@@ -526,11 +574,28 @@ def corpus():
         note="lane 1 of pipe 0 twice")
     bad("pipe-ack-without-lane", V(ACK_T) + V(1) + V(0) + V(100) + V(0), FE,
         note="an entry in the layout without the Lane field is one field short")
+    for suffix, frame in [
+        ("zero-sequence", PIPE_QUALITY(0, one)),
+        ("empty", PIPE_QUALITY(1)),
+        ("duplicate-pipe", PIPE_QUALITY(1, one, one)),
+        ("unordered", PIPE_QUALITY(1, two, one)),
+        ("zero-interval", PIPE_QUALITY(1, dict(one, interval_us=0))),
+        ("interval-above-bound", PIPE_QUALITY(1, dict(one, interval_us=1000001))),
+        ("reserved-flags", PIPE_QUALITY(1, dict(one, flags=2))),
+    ]:
+        bad("pq-" + suffix, F.encode_frame(frame), FE, gates=quality_gates)
+    bad("pq-truncated-loss", one_wire[:-1], FE, gates=quality_gates)
+    bad("pq-non-minimal-type", V(R.PIPE_QUALITY_TYPE, 8) + one_wire[4:], PV, gates=quality_gates)
+    bad("pq-gated-one-sided", one_wire, FE, gates={"zmux_multipath"})
+    bad("pq-gated-pipe-ack-disabled", one_wire, FE, gates={"zmux_peer_quality"},
+        note="both endpoints advertise quality, but PIPE_ACK is not in use in the session")
     bad("pipe-lane-truncated", V(LANE_T) + EXAMPLE_LANE_KEY + V(0), FE, note="Lane missing")
     bad("pipe-lane-short-key", V(LANE_T) + EXAMPLE_LANE_KEY[:15], FE,
         note="a Lane Key of 15 bytes and nothing after it")
     bad("pipe-status-invalid", V(0x227B2811) + V(0) + V(1) + V(2) + V(3), FE,
-        note="Status 2 is undefined")
+        note="Status 2 (held) without zmux_pipe_hold negotiated")
+    bad("pipe-status-3", V(0x227B2811) + V(0) + V(1) + V(3) + V(0), FE,
+        gates=ALL_GATES | {"zmux_pipe_hold"}, note="Status 3 is undefined")
     bad("pipe-status-missing-priority", V(0x227B2811) + V(0) + V(1) + V(0), FE,
         note="the frame ends after Status: Priority is a mandatory field")
     EP_T = R.frame_by_name("SESSION_EPOCH")["first"]
@@ -591,7 +656,6 @@ def corpus():
 
     def badtp(cid, params, note=""):
         bad(cid, F.encode_frame(TP(params)), TPE, note=note)
-    badtp("tp-zmux-without-family", [{"id": "zmux_pipe_ack", "value": None}])
     badtp("tp-zmux-family-malformed", [{"id": "zmux_datagram_family", "raw": b"x"}])
     badtp("tp-datagram-flows-retired-nonempty", [{"id": "zmux_datagram_flows", "raw": b"x"}])
     badtp("tp-carrier-datagram-padding-nonempty", channel_params + [dict(padding_param, raw=b"x")])
@@ -614,6 +678,7 @@ def corpus():
     badtp("tp-reset-stream-at-nonempty", [{"id": "reset_stream_at", "raw": b"\x00"}])
     badtp("tp-goaway-nonempty", [{"id": "zmux_goaway", "raw": b"\x01"}])
     badtp("tp-pipe-ack-nonempty", [{"id": "zmux_pipe_ack", "raw": b"\x00"}])
+    badtp("pq-tp-nonempty", [{"id": "zmux_peer_quality", "raw": b"\x00"}])
     badtp("tp-role-invalid", [{"id": "zmux_role", "raw": V(3)}])
     badtp("tp-role-auto-no-nonce", [{"id": "zmux_role", "raw": V(2)}])
     badtp("tp-role-explicit-with-nonce", [{"id": "zmux_role", "raw": V(0) + bytes(8)}])

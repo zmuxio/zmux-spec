@@ -18,6 +18,7 @@ TPE = "TRANSPORT_PARAMETER_ERROR"
 
 STREAM_BASE = 0x08
 OFF_BIT, LEN_BIT, FIN_BIT = 0x04, 0x02, 0x01
+QUALITY_ENTRY_FIELDS = ("pipe", "interval_us", "report_delay_us", "delivered", "load", "flags")
 
 
 # --------------------------------------------------------------------------
@@ -225,9 +226,6 @@ def tp_dict(params):
 def validate_tps(params, local_max_record_size=None):
     """Value and dependency checks from SPEC.md 5.2, EXTENSIONS.md, MULTIPATH.md 3."""
     d = tp_dict(params)
-    if "zmux_datagram_family" not in d and "zmux_datagram_flows" not in d and any(p["scope"] == "zmux" and p["name"] in d
-                                              for p in R.TRANSPORT_PARAMETERS):
-        raise DecodeError(TPE, "zmux evidence without zmux_datagram_family")
     if "max_record_size" in d and d["max_record_size"] < R.LIMITS["default_max_record_size"]:
         raise DecodeError(TPE, "max_record_size below 16382")
     for k in ("initial_max_streams_bidi", "initial_max_streams_uni"):
@@ -330,9 +328,18 @@ def encode_frame(f, type_width=None):
         for r in ranges:
             out += _v(r["gap"]) + _v(r["length"])
     elif t == "PIPE_ACK":
+        if "ack_time" in f:  # only when zmux_ack_time is in use (MULTIPATH.md 6.2)
+            out += _v(f["ack_time"])
         out += _v(len(f["entries"]))
         for e in f["entries"]:
             out += _v(e["pipe"]) + _v(e["lane"]) + _v(e["position"]) + _v(e["delay"])
+    elif t == "PIPE_QUALITY":
+        out += _v(int(f["batch_sequence"])) + _v(len(f["entries"]))
+        for entry in f["entries"]:
+            for field in QUALITY_ENTRY_FIELDS:
+                out += _v(int(entry[field]))
+            if int(entry["flags"]) & 1:
+                out += _v(int(entry["sent"])) + _v(int(entry["lost"]))
     elif t == "PIPE_LANE":
         out += _lane_key(f["lane_key"]) + _v(f["pipe"]) + _v(f["lane"])
     elif t == "PIPE_PING":
@@ -341,7 +348,7 @@ def encode_frame(f, type_width=None):
         out += _v(f["pipe"]) + _v(f["code"])
     elif t == "PIPE_STATUS":
         st = f["status"]
-        out += _v(f["pipe"]) + _v(f["seq"]) + _v({"available": 0, "standby": 1}.get(st, st)
+        out += _v(f["pipe"]) + _v(f["seq"]) + _v({"available": 0, "standby": 1, "held": 2}.get(st, st)
                                                  if isinstance(st, str) else st)
         out += _v(f.get("priority", R.PIPE_PRIORITY_DEFAULT))
     elif t == "SESSION_EPOCH":
@@ -405,6 +412,9 @@ def decode_frame(buf, pos, end, enabled=None, limits=None):
         check = all if meta.get("gate_all") else any
         if not check(g in enabled for g in gates):
             raise DecodeError(FE, f"{meta['name']} not negotiated")
+        companions = meta.get("gate_requires_any")
+        if companions and enabled.isdisjoint(companions):
+            raise DecodeError(FE, f"{meta['name']} requires one of {', '.join(companions)}")
     name = meta["name"]
 
     def v():
@@ -522,6 +532,8 @@ def decode_frame(buf, pos, end, enabled=None, limits=None):
                 raise DecodeError(FE, "DATAGRAM_ACK range underflow")
             f["ranges"].append({"gap": gap, "length": length})
     elif name == "PIPE_ACK":
+        if enabled is not None and "zmux_ack_time" in enabled:
+            f["ack_time"] = v()
         n = v()
         if n == 0:
             raise DecodeError(FE, "PIPE_ACK without entries")
@@ -532,6 +544,22 @@ def decode_frame(buf, pos, end, enabled=None, limits=None):
                 raise DecodeError(FE, "PIPE_ACK entries not in strictly increasing "
                                       "(Pipe ID, Lane) order")
             entries.append(e)
+        f["entries"] = entries
+    elif name == "PIPE_QUALITY":
+        end = min(end, start + R.PIPE_QUALITY_MAX_SIZE)
+        f["batch_sequence"], count = v(), v()
+        if not f["batch_sequence"] or not count or count * len(QUALITY_ENTRY_FIELDS) > end - pos:
+            raise DecodeError(FE, "PIPE_QUALITY invalid sequence or entry count")
+        entries = []
+        for _ in range(count):
+            entry = {field: v() for field in QUALITY_ENTRY_FIELDS}
+            if entries and entry["pipe"] <= entries[-1]["pipe"]:
+                raise DecodeError(FE, "PIPE_QUALITY entries not in strictly increasing Pipe ID order")
+            if not 1 <= entry["interval_us"] <= 1_000_000 or entry["flags"] > 1:
+                raise DecodeError(FE, "PIPE_QUALITY invalid interval or flags")
+            if entry["flags"]:
+                entry["sent"], entry["lost"] = v(), v()
+            entries.append(entry)
         f["entries"] = entries
     elif name == "PIPE_LANE":
         n = R.LIMITS["lane_key_bytes"]
@@ -549,6 +577,9 @@ def decode_frame(buf, pos, end, enabled=None, limits=None):
         f["priority"] = v()
         if st not in R.PIPE_STATUS_VALUES:
             raise DecodeError(FE, "PIPE_STATUS invalid status")
+        if R.PIPE_STATUS_VALUES[st] == "held" and enabled is not None \
+                and "zmux_pipe_hold" not in enabled:
+            raise DecodeError(FE, "PIPE_STATUS held without zmux_pipe_hold")
         f["status"] = R.PIPE_STATUS_VALUES[st]
     elif name == "SESSION_EPOCH":
         _need(buf, pos, 1, end)
@@ -724,17 +755,20 @@ BYTES_FIELDS = {"data", "reason", "token", "locator", "mac", "raw", "bytes", "no
                 "lane_key", "share"}
 
 
-def to_json(obj):
+def to_json(obj, *, exact_ints=False):
     if isinstance(obj, dict):
+        exact_ints = exact_ints or obj.get("type") == "PIPE_QUALITY"
         out = {}
         for k, v in obj.items():
             if isinstance(v, (bytes, bytearray)):
                 out[k] = bytes(v).hex()
             else:
-                out[k] = to_json(v)
+                out[k] = to_json(v, exact_ints=exact_ints)
         return out
     if isinstance(obj, list):
-        return [to_json(x) for x in obj]
+        return [to_json(x, exact_ints=exact_ints) for x in obj]
+    if exact_ints and type(obj) is int and obj >= 1 << 53:
+        return str(obj)
     if isinstance(obj, (bytes, bytearray)):
         return bytes(obj).hex()
     return obj
