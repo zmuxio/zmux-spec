@@ -11,23 +11,24 @@ zmux-allocated values were chosen deterministically:
          big-endian integer) mod (2**30 - 2**14)
 
 with the smallest i >= 0 for which v collides with neither an IANA QUIC
-registration (snapshot 2026-11-10), another zmux value, a transport-parameter
-GREASE value (31*N + 27) nor a TLV/error GREASE value (0x1f*N + 0x21).
-``ALLOCATION_SUFFIX`` records i when it is not 0.
+registration, another zmux value, a transport-parameter GREASE value
+(31*N + 27) nor a TLV/error GREASE value (0x1f*N + 0x21). ``allocation`` only
+proposes a value for a new entry; the tables below record every assigned value
+as it is, and an assigned value is never recomputed from its name.
 """
 
 import hashlib
 
-
 def allocation(kind, name, suffix=0):
+    """Proposed value for a zmux codepoint (REGISTRY.md Section 2.2)."""
     label = f"zmux {kind} {name}" + (f"#{suffix}" if suffix else "")
     digest = hashlib.sha256(label.encode()).digest()
     return (1 << 14) + int.from_bytes(digest[:8], "big") % ((1 << 30) - (1 << 14))
 
 
-DATAGRAM_ACK_TYPE = allocation("frame", "DATAGRAM_ACK")
-PIPE_QUALITY_TYPE = allocation("frame", "PIPE_QUALITY")
-DATAGRAM_FAMILY_ID = allocation("transport_parameter", "zmux_datagram_family")
+DATAGRAM_ACK_TYPE = 0x28BBD99F
+PIPE_QUALITY_TYPE = 0x0D869ED8
+FAMILY_ID = 0x27E7A042
 DATAGRAM_ACK_MAX_SIZE = 8192
 DATAGRAM_ACK_MAX_RANGE_COUNT = 4090
 PIPE_QUALITY_MAX_SIZE = 8192
@@ -128,7 +129,7 @@ FRAME_TYPES = [
          gate="zmux_priority", spec="EXTENSIONS.md#5", ack_eliciting=True,
          retransmit="latest-per-stream"),
     dict(name="DATAGRAM_ACK", first=DATAGRAM_ACK_TYPE, last=DATAGRAM_ACK_TYPE, kind="zmux",
-         gate=("zmux_datagram_family", "max_datagram_frame_size"), gate_all=True,
+         gate=("zmux_family", "max_datagram_frame_size"), gate_all=True,
          spec="EXTENSIONS.md#6.10", ack_eliciting=False, retransmit="never"),
     dict(name="PIPE_ACK", first=0x0B2B3EEB, last=0x0B2B3EEB, kind="zmux",
          gate=("zmux_multipath", "zmux_pipe_ack"), spec="MULTIPATH.md#6.2", ack_eliciting=False,
@@ -174,9 +175,9 @@ TRANSPORT_PARAMETERS = [
     dict(name="initial_max_stream_data_uni", id=0x07, scope="qmux", format="varint",
          absent_default=0, zmux_sends="262144", spec="SPEC.md#5.3"),
     dict(name="initial_max_streams_bidi", id=0x08, scope="qmux", format="varint",
-         absent_default=0, zmux_sends="256", spec="SPEC.md#5.3"),
+         absent_default=0, zmux_sends="128", spec="SPEC.md#5.3"),
     dict(name="initial_max_streams_uni", id=0x09, scope="qmux", format="varint",
-         absent_default=0, zmux_sends="16 (raised to 256 by MAX_STREAMS on the first accept), or the configured value",
+         absent_default=0, zmux_sends="16 by default (increases by MAX_STREAMS)",
          spec="SPEC.md#5.3"),
     dict(name="ack_delay_exponent", id=0x0A, scope="prohibited"),
     dict(name="max_ack_delay", id=0x0B, scope="prohibited"),
@@ -204,15 +205,15 @@ TRANSPORT_PARAMETERS = [
          absent_default="not supported", zmux_sends="always", spec="EXTENSIONS.md#5"),
     dict(name="zmux_datagram_flows", id=0x0AF391ED, scope="zmux-retired",
          zmux_sends="never", spec="EXTENSIONS.md#6.2"),
-    dict(name="zmux_datagram_family", id=DATAGRAM_FAMILY_ID, scope="zmux", format="empty",
-         absent_default="plain QMux if there is no other zmux evidence", zmux_sends="always",
+    dict(name="zmux_family", id=FAMILY_ID, scope="zmux", format="empty",
+         absent_default="plain QMux", zmux_sends="always",
          spec="SPEC.md#5.5"),
     dict(name="zmux_carrier_datagrams", id=0x3D274C5F, scope="zmux", format="empty",
          absent_default="not supported",
          zmux_sends="when datagrams are enabled and a pipe carrier can have a datagram channel",
          spec="EXTENSIONS.md#6.8"),
     dict(name="zmux_carrier_datagram_padding",
-         id=allocation("transport_parameter", "zmux_carrier_datagram_padding"),
+         id=0x2071D4EE,
          scope="zmux", format="empty", absent_default="not supported",
          zmux_sends="with zmux_carrier_datagrams when channel padding is supported",
          spec="EXTENSIONS.md#6.8"),
@@ -224,15 +225,14 @@ TRANSPORT_PARAMETERS = [
          spec="MULTIPATH.md#3.7"),
     dict(name="zmux_pipe_ack", id=0x34B47621, scope="zmux", format="empty",
          absent_default="not supported", zmux_sends="always", spec="MULTIPATH.md#3.5"),
-    dict(name="zmux_ack_time", id=allocation("transport_parameter", "zmux_ack_time"),
+    dict(name="zmux_ack_time", id=0x3746BE20,
          scope="zmux", format="empty", absent_default="not supported",
          zmux_sends="with zmux_pipe_ack or zmux_multipath", spec="MULTIPATH.md#6.2"),
-    dict(name="zmux_peer_quality", id=allocation("transport_parameter", "zmux_peer_quality"),
+    dict(name="zmux_peer_quality", id=0x0E078660,
          scope="zmux", format="empty", absent_default="not supported",
          zmux_sends="when peer-reported receive quality is enabled", spec="MULTIPATH.md#6.7"),
-    dict(name="zmux_pipe_hold", id=allocation("transport_parameter", "zmux_pipe_hold"),
-         scope="zmux", format="empty", absent_default="not supported",
-         zmux_sends="with zmux_multipath", spec="MULTIPATH.md#9.1"),
+    dict(name="zmux_pipe_hold", id=0x023F6BBD, scope="zmux-retired",
+         zmux_sends="never", spec="MULTIPATH.md#9.1"),
     dict(name="zmux_ack_threshold", id=0x2762C7E5, scope="zmux", format="varint",
          absent_default=65536, zmux_sends="omitted (65536)", spec="MULTIPATH.md#3"),
     dict(name="zmux_max_ack_delay", id=0x17FA1ED6, scope="zmux", format="varint",
@@ -245,10 +245,6 @@ TRANSPORT_PARAMETERS = [
          absent_default="not supported", zmux_sends="Resume Grace in ms when enabled",
          spec="RESUME.md#3"),
 ]
-
-ALLOCATION_SUFFIX = {
-    ("transport_error", "ZMUX_PIPE_AUTH_FAILED"): 1,
-}
 
 # --- Transport error codes (CONNECTION_CLOSE 0x1c, PIPE_ABANDON) ------------
 TRANSPORT_ERRORS = [
@@ -349,7 +345,7 @@ def pq_authenticated(proof_alg, proof_verified):
 EPOCH_PHASES = {0: "offer", 1: "answer"}
 # Further fixed values of the secure carrier, by space.
 PAYLOAD_TYPES = {0: "ignorable padding", 1: "credential", 2: "application data",
-                 3: "carrier first bytes", 4: "accepts session first bytes in message 2",
+                 3: "carrier first bytes",
                  5: "join pipe", 6: "frames", 7: "join decision", 8: "proof", 9: "key share"}
 SECURE_FIXED = {
     "payload type": PAYLOAD_TYPES,

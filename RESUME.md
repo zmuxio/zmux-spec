@@ -48,8 +48,7 @@ Section 5.3. The value 0 is a TRANSPORT_PARAMETER_ERROR. The parameter MUST
 NOT be sent without `zmux_multipath`.
 
 Resume is in use when multipath is in use, both endpoints sent `zmux_resume`,
-and at least one endpoint's Session Locator is non-empty (otherwise neither
-could rejoin). The grace period of the session is the smaller of the two
+and at least one endpoint's Session Locator is non-empty. The grace period of the session is the smaller of the two
 Resume Grace values.
 
 A server that accepts resume SHOULD also accept joins (non-empty locator).
@@ -76,9 +75,8 @@ On entry the endpoint:
 3. reports a suspension event to the application;
 4. keeps all stream, flow-control and retained state.
 
-The grace timer is started once per suspension. Joins that are attempted and
-fail while the endpoint is SUSPENDED do not restart it; only leaving
-SUSPENDED (Section 4.4) stops it.
+The grace timer is started once per suspension and stopped only by leaving
+SUSPENDED (Section 4.4).
 
 ### 4.2 Behaviour while suspended
 
@@ -98,8 +96,8 @@ An endpoint may be suspended in one direction only (Section 2):
 - **No serving inbound pipe, serving outbound pipes.** The endpoint keeps using its
   serving outbound pipes as in ACTIVE: it sends stream data, credit and other frames
   within flow control and the retransmit budget, so that a peer that can
-  still read receives them. Because no acknowledgement can reach it, it does
-  not fail outbound pipes for lack of acknowledgement progress
+  still read receives them. It does not fail outbound pipes for lack of
+  acknowledgement progress
   (MULTIPATH.md Section 7.1). It keeps sending PIPE_ACK snapshots on them
   (MULTIPATH.md Section 6.3), so the peer learns its final positions.
 - **No serving outbound pipe, serving inbound pipes.** The endpoint keeps reading and
@@ -128,11 +126,8 @@ the inbound silence rule of MULTIPATH.md Section 7.3, after which the endpoint l
 direction and rejoins it.
 
 Rejoining needs no grant from the peer: the joiner takes fresh pipe IDs
-(MULTIPATH.md Section 4.1), and connection attempts cost the acceptor
-nothing until a join reaches it. The failed attachments cannot be retired
-while suspended, because the PIPE_ABANDON exchanges that retirement needs
-cannot complete. The cap on unretired attachments (MULTIPATH.md Section 5.4
-step 9) therefore works differently while suspended: an acceptor at the cap
+(MULTIPATH.md Section 4.1). While suspended, the cap on unretired attachments
+(MULTIPATH.md Section 5.4 step 9) displaces instead of refusing: an acceptor at the cap
 retires the oldest failed attachment locally when a new join is Confirmed instead
 of refusing the join, and the joiner does the same with its own failed
 attachments before it joins. When none has failed, every attachment at the
@@ -140,11 +135,9 @@ cap is live but serves only the direction the endpoint still has (for
 example uplinks whose downlinks were lost with their carriers); for a join
 that provides the missing direction the endpoint then displaces the live
 attachment with the oldest last progress, failing it locally without
-PIPE_ABANDON, so that a full set of one-way attachments never holds the
-session suspended until the grace period ends. A held attachment (MULTIPATH.md
+PIPE_ABANDON. A held attachment (MULTIPATH.md
 Section 9.1) is displaced in the same way, as one that serves no missing
-direction, the oldest last progress first. The headroom H of that cap is the room for
-failed attachments that rejoining needs.
+direction, the oldest last progress first.
 
 ### 4.4 Leaving SUSPENDED
 
@@ -152,8 +145,7 @@ An endpoint leaves SUSPENDED when it has at least one outbound pipe in the
 ACTIVE state and at least one OPEN inbound pipe (STATE_MACHINE.md Section 3),
 neither of them held (MULTIPATH.md Section 9.1). It evaluates this again when a
 hold is released.
-A JOINING pipe does not count, and an acceptor's Unconfirmed carrier has no pipe at
-all, so a replayed Hello cannot end a suspension. A joiner's pipe counts once the Reply
+A JOINING pipe and an acceptor's Unconfirmed carrier do not count. A joiner's pipe counts once the Reply
 has proven the peer; an acceptor's once the join is Confirmed (MULTIPATH.md Sections
 5.4 step 8 and 5.7 step 4). It then:
 
@@ -208,28 +200,24 @@ from that queue; everything else is sent on the new pipes, before new data.
 
 An endpoint MAY start reinjecting as soon as it has a new outbound pipe:
 while the pipe is JOINING and no other pipe is usable it may put stream
-data in the Hello's first batch (MULTIPATH.md Section 11 rule S1), and duplicates
-are harmless. How long it waits for the peer's positions before reinjecting
-more is a local choice.
+data in the Hello's first batch (MULTIPATH.md Section 11 rule S1).
 
 ---
 
 ## 7. Fail-closed conditions
 
 In a session with resume in use the endpoint MUST close the session with
-ZMUX_RESUME_FAILED, and MUST NOT attempt to continue, when:
+ZMUX_RESUME_FAILED when:
 
 1. a PIPE_ACK entry acknowledges more bytes on a pipe than were sent on it,
    including a non-zero position on a pipe on which the endpoint never had
    an outbound direction: the two states diverged (without resume this is
    the PROTOCOL_VIOLATION of MULTIPATH.md Section 6.2);
 2. information that must be re-sent from an acknowledged position is no
-   longer available (the gap exceeds the retained data). Because information
-   is retained until it is acknowledged, this happens only after state loss.
+   longer available (the gap exceeds the retained data).
 
 If no pipe is available to carry CONNECTION_CLOSE, the endpoint closes
-locally. In every case the application sees ZMUX_RESUME_FAILED and knows that
-the data in flight is in an unknown state.
+locally. In every case the application sees ZMUX_RESUME_FAILED.
 
 ---
 
@@ -246,8 +234,7 @@ joins fail at locator lookup (MULTIPATH.md Section
 A server that lost its state (for example after a restart) cannot resume
 any session; joins for its old locators fail in the same way. A joiner learns
 this from its grace period ending, or earlier from its host, which MAY start a new
-session in parallel and close the old one. Nothing on an unproven carrier can end a
-session.
+session in parallel and close the old one.
 
 ---
 
@@ -270,8 +257,7 @@ sessions, the longest-suspended first, with ZMUX_RESUME_TIMEOUT.
 ## 10. Rejoin keys
 
 - Every rejoin uses a new pipe ID and new random values (MULTIPATH.md Section
-  10.6); a Hello observed before or during suspension cannot be replayed to any
-  effect.
+  10.6).
 - Pipe IDs that were attached before the suspension, or whose bit is set in
   the replay window (MULTIPATH.md Section 4.3), are never accepted again;
   that includes every join the joiner abandoned.

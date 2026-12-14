@@ -31,7 +31,7 @@ SMALL_TP = {
     "initial_max_streams_bidi": 4,
     "initial_max_streams_uni": 4,
     "reset_stream_at": None,
-    "zmux_datagram_family": None,
+    "zmux_family": None,
     "zmux_goaway": None,
     "zmux_preamble": 512,
     "zmux_priority": None,
@@ -63,9 +63,9 @@ PROFILES = {
         "tp": {"max_idle_timeout": 30000, "initial_max_data": 1048576,
                "initial_max_stream_data_bidi_local": 262144,
                "initial_max_stream_data_bidi_remote": 262144,
-               "initial_max_stream_data_uni": 262144, "initial_max_streams_bidi": 256,
+               "initial_max_stream_data_uni": 262144, "initial_max_streams_bidi": 128,
                "initial_max_streams_uni": 16, "reset_stream_at": None, "zmux_goaway": None,
-               "zmux_datagram_family": None,
+               "zmux_family": None,
                "zmux_preamble": 4096, "zmux_priority": None, "zmux_pipe_ack": None, "zmux_ack_time": None,
                "zmux_max_lanes": lanes(258, LOCAL_LANE_KEY), "max_record_size": 65535},
         "config": {"keep_alive_period": 0, "handshake_timeout": 10000,
@@ -491,7 +491,12 @@ class Trace:
         if invalid:
             d["invalid"] = True
         if carrier_early:
+            # carrier_early="plain_qmux": the carrier accepted the early data and
+            # bound it to a plain QMux resumption context (SPEC.md Section 6.1.2).
+            # carrier_early=True: early data without that evidence.
             d["carrier_early"] = True
+            if carrier_early == "plain_qmux":
+                d["early_context"] = "plain_qmux"
         if not has_placeholder(recs):
             b = record_bytes(recs)
             d["hex"] = b

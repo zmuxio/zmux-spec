@@ -11,12 +11,10 @@ against.
 There is one conformance class: a **zmux implementation** implements the
 whole core protocol (SPEC.md, MULTIPATH.md, RESUME.md) and every negotiated
 feature of EXTENSIONS.md, apart from the optional features of requirement
-C-11. Multipath and resume are core: an implementation cannot claim
-conformance without them, even though sessions use them only when
+C-11. Multipath and resume are core; sessions use them only when
 configured (SPEC.md Section 2.4).
 
-Third-party endpoints that implement only part of zmux do not claim
-conformance; the protocol stays interoperable with them through the feature
+Endpoints that implement only part of zmux interoperate through the feature
 negotiation of SPEC.md Section 5.5 and the plain-QMux invariant of SPEC.md
 Section 13.
 
@@ -29,14 +27,14 @@ Section 13.
 | C-1 | Implement every MUST of SPEC.md, MULTIPATH.md, RESUME.md and EXTENSIONS.md. | all |
 | C-2 | Pass every trace in `fixtures/traces/` with a trace runner shipped in the implementation's repository (Section 3). | TRACES.md |
 | C-3 | Accept every entry of `fixtures/wire/valid.ndjson` and reject every entry of `fixtures/wire/invalid.ndjson` with the listed error (Section 4). | |
-| C-4 | Run the traces with the no-effect budget at the parameters of SPEC.md Section 9.4.2, so that they test the boundary. Production values may be more lenient. | SPEC 9.4 |
+| C-4 | Run the traces with the no-effect budget at the parameters of SPEC.md Section 9.4.2. Production values may be more lenient. | SPEC 9.4 |
 | C-5 | Run the traces with the sender behaviour they assume: the PIPE_PING of MULTIPATH.md Sections 5.2 and 5.4 step 8, the PIPE_STATUS requests of MULTIPATH.md Section 9, the credit rules of SPEC.md Sections 8.3 to 8.5 and the linger timeout of SPEC.md Section 6.5. Production defaults are the implementation's own. | |
 | C-6 | Run the traces with frames bound to a pipe only when that pipe is being written (MULTIPATH.md Section 11 rule S10). | |
 | C-7 | Provide the test hooks of TRACES.md Section 3.3, unreachable from production configuration. | TRACES 3.3 |
 | C-8 | Never place a transport error code in a stream frame and never let an application choose one. | SPEC 10.1 |
 | C-9 | Report session errors with the precedence of SPEC.md Section 6.5 and stream outcomes as STATE_MACHINE.md Section 2.5 lists. | |
 | C-10 | Reset with code 0 when an unfinished sending part is dropped; never report a reset stream as complete. | EXTENSIONS 7.4; SPEC 7.5 |
-| C-11 | Optional features: split bootstrap (SPEC.md Section 6.1.1) MAY be omitted. An implementation that offers it passes the traces whose identifiers start with `multipath.bootstrap.split_`; one that does not skips them and states so in its conformance claim. Streams as carriers (EXTENSIONS.md Section 10.2) MAY be omitted as well; an implementation that offers them follows EXTENSIONS.md Section 10.2. Nothing on the wire depends on either choice. | SPEC 6.1.1, EXTENSIONS 10.2 |
+| C-11 | Optional features: split bootstrap (SPEC.md Section 6.1.1) MAY be omitted. An implementation that offers it passes the traces whose identifiers start with `multipath.bootstrap.split_`; one that does not skips them and states so in its conformance claim. Streams as carriers (EXTENSIONS.md Section 10.2) MAY be omitted as well; an implementation that offers them follows EXTENSIONS.md Section 10.2. | SPEC 6.1.1, EXTENSIONS 10.2 |
 
 ---
 
@@ -74,11 +72,11 @@ wire contract.
 
 | Checkpoint | Coverage |
 |---|---|
-| E1 | Acceptance of a zmux peer without datagrams when it sends the retired parameter or omits the datagram family marker, opaque plain QMux in both roles, sequence widths and exhaustion, Flow and Context, reordering, cross-pipe and cross-channel deduplication, hold admission and expiry, sequence continuity across Resume |
+| E1 | Acceptance of a zmux peer without datagrams when it omits the family marker, the retired parameter ID ignored as unknown, opaque plain QMux in both roles, sequence widths and exhaustion, Flow and Context, reordering, cross-pipe and cross-channel deduplication, hold admission and expiry, sequence continuity across Resume |
 | E2 | Directional pipe eligibility, record or carrier channel fit, channel padding negotiation and frame boundaries |
 | E3 | Same sequence on distinct ACTIVE pipes, tier eligibility, and one copy before opening-frame confirmation |
 | E4 | Local expiry introduces no wire field, consumes no sequence before dispatch, and does not cause retransmission |
-| E5 | DATAGRAM_ACK gate, range and size bounds, independent record and channel feedback, reports over a different return pipe, rate limits, and ignorable late feedback |
+| E5 | DATAGRAM_ACK gate, range and size bounds, independent record and channel feedback (EXTENSIONS.md Section 6.8), reports over a different return pipe, rate limits, and ignorable late feedback |
 
 For secure Establish, exercise the carrier-first-bytes item with compatible,
 missing and malformed family parameters, including a first record with
@@ -109,22 +107,28 @@ minimal encoding of their `frame`:
 - `messages`: `messages` is a list of messages of a message-framed carrier
   (SPEC.md Section 3.4), each one record's Frames field; valid entries also
   give `positions`, the bytes each message counts for in pipe positions;
-- `channel_datagram`: `hex` is one carrier datagram as in EXTENSIONS.md Section
-  6.8, with a routing varint when `pipe_stream_id` is given. The carrier and
-  pipe association are available. If `zero_fill` is present, insert its
+- `channel_datagram`: `hex` covers the frame region of EXTENSIONS.md Section
+  6.8. When `pipe_stream_id` is given, its routing varint precedes that
+  region in `hex`. Otherwise the fixture starts after pipe resolution. If `zero_fill` is present, insert its
   `count` zero bytes at the zero-based byte `offset` in the decoded `hex`.
   Valid entries give the decoded PADDING byte count (`padding`), DATAGRAM
   `frame` and `datagram_data`.
+- `first_bytes` (valid file only, without `gates`): `hex` is the start of a
+  carrier, fed byte by byte to the incremental first-record check of SPEC.md
+  Section 6.2 (and MULTIPATH.md Section 5.5 when `accept_lane` is true, a stream
+  of a known carrier connection). The check decides `expect` (`session`,
+  `lane` or `reject`) after exactly `decided_at` bytes and needs more before.
+  The coarse dispatch of secure-carrier/SPEC.md Section 3.3 accepts the same
+  Size encodings: an entry with `expect` `session` or `lane` is `record` there,
+  and one rejected on its Size is `other`.
 
 The receiver's own `max_record_size` is 65535 unless an entry gives
 `max_record_size`. A carrier that ends inside a record is a pipe failure,
 not a corpus error; traces cover it.
 
-**Semantic equality.** Inputs need not be minimally encoded: RFC 9000
-Section 16 allows variable-length integers in more bytes than necessary
-(frame types excepted, RFC 9000 Section 12.4), and SPEC.md Section 13.2
-requires accepting anything a correct QMux peer may send, so byte-for-byte
-equality is not required. For every input that decodes, encoding the
+**Semantic equality.** Inputs may encode variable-length integers in more
+bytes than necessary (RFC 9000 Section 16; frame types excepted, RFC 9000
+Section 12.4; SPEC.md Section 13.2). For every input that decodes, encoding the
 decoded value with the implementation's own encoder:
 
 1. produces no more bytes than the input, counting every variable-length
@@ -169,9 +173,8 @@ decoded value with the implementation's own encoder:
 | QX_TRANSPORT_PARAMETERS anywhere but first, or on a joined pipe | PROTOCOL_VIOLATION; TRANSPORT_PARAMETER_ERROR when its parameter block is also not valid, whether malformed or containing a duplicate, prohibited or out-of-range parameter (corpus `record-misplaced-tp-malformed`, `record-misplaced-tp-duplicate`; decode errors first, SPEC.md Section 10.3) |
 | duplicate parameter; prohibited QUIC parameter; malformed value | TRANSPORT_PARAMETER_ERROR |
 | `max_record_size` below 16382; `initial_max_streams_*` above 2^60 | TRANSPORT_PARAMETER_ERROR |
-| Empty-value parameters with non-empty values, including `zmux_datagram_family` | TRANSPORT_PARAMETER_ERROR |
+| Empty-value parameters with non-empty values, including `zmux_family` | TRANSPORT_PARAMETER_ERROR |
 | `zmux_carrier_datagram_padding` without its required companions (EXTENSIONS.md Section 6.8) | TRANSPORT_PARAMETER_ERROR |
-| a non-empty or repeated `zmux_datagram_flows` | TRANSPORT_PARAMETER_ERROR |
 | `zmux_role` with an invalid role, a missing or extra nonce | TRANSPORT_PARAMETER_ERROR |
 | `zmux_preamble` without `reset_stream_at`, below 1, above `max_record_size` - 32 or above the sender's stream windows | TRANSPORT_PARAMETER_ERROR |
 | `zmux_multipath` malformed, or with a value whose length disagrees with Locator Length | TRANSPORT_PARAMETER_ERROR |

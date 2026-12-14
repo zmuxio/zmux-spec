@@ -260,9 +260,9 @@ its inbound pipe 0 (the bootstrap pipe, Section 4.2) as in Sections 6.1 to
    one entry. With lanes the snapshot follows the completeness rule of
    Section 6.2.
 3. An endpoint acknowledges by rules 1 and 2 of Section 6.3 only: when its
-   own `zmux_ack_threshold` (65536 bytes unless sent) of ack-eliciting
+   own `zmux_ack_threshold` (Section 3.2) of ack-eliciting
    bytes have arrived since its last PIPE_ACK, and no later than its own
-   `zmux_max_ack_delay` (25 ms unless sent) after the first of them, or at
+   `zmux_max_ack_delay` (Section 3.2) after the first of them, or at
    once when the first of them arrives more than that delay after its last
    PIPE_ACK (or before its first). There
    is no PIPE_PING. Peer-reported receive quality is separately negotiated
@@ -361,7 +361,7 @@ attempt or a second attachment. A joiner needs nothing from its peer to
 join: pipe IDs are not credit, and the acceptor bounds what joins can cost it
 with the cap of Section 5.4 step 9 and the replay window of Section 4.3. A
 joiner that has used the largest pipe ID of its parity cannot join again in
-that session .
+that session.
 
 ### 4.2 Bootstrap pipes
 
@@ -516,10 +516,10 @@ nothing; a stalled carrier keeps its slot of Section 5.6.
    timeout expires; then close the carrier silently (it is not a join
    authentication failure, and an implementation counts it separately). A held
    join occupies a pending slot, so this wait is bounded by the join deadline
-   (Section 5.7), which is never unbounded.
+   (Section 5.7).
 5. Open the Hello and parse its payload, with the checks of its key share
-   (secure-carrier/SPEC.md Sections 11.3 and 11.5 step 2), always with the join key of the joiner's role in the session (the session knows
-   which role the peer has), never with a role inferred from the Pipe ID's parity. On
+   (secure-carrier/SPEC.md Sections 11.3 and 11.5 step 2), with the join key of the peer's role in the session, not of a role inferred
+   from the Pipe ID's parity. On
    failure, refuse the carrier and report a **join authentication failure** to the
    application, a distinct event and statistic (ZMUX_PIPE_AUTH_FAILED
    is its local code). Nothing is sent to the peer.
@@ -559,11 +559,10 @@ nothing; a stalled carrier keeps its slot of Section 5.6.
    accepted carrier is **Unconfirmed**, holds a slot of Section 5.6 and has no
    attachment state; a replayed Hello therefore moves no pipe, evicts nothing and
    ends no suspension. The carrier stays Unconfirmed until the confirmation of its
-   Mode, or the join deadline (Section 5.7), which closes it. A new authenticated Hello of the
-   session is never refused for lack of room: when the session already holds its
-   bound of Unconfirmed carriers (Section 5.6), the acceptor MUST first close the
-   oldest of them, as a failed join, and count it; while below the bound it MUST NOT
-   evict.
+   Mode, or the join deadline (Section 5.7), which closes it. When the session already
+   holds its bound of Unconfirmed carriers (Section 5.6), the acceptor MUST first close
+   the oldest of them, as a failed join, and count it, instead of refusing a new
+   authenticated Hello; below the bound it MUST NOT evict.
 8. **Confirmed** (secure-carrier/SPEC.md Section 11.5 step 5): apply step 9, then
    attach the pipe(s): create pipe state, take the joiner's initial request from the
    Hello (Section 9), and process the pipe's records. The acceptor MAY write on its
@@ -577,8 +576,7 @@ nothing; a stalled carrier keeps its slot of Section 5.6.
    If step 9 no longer allows the attachment, or a loop is now found, the acceptor
    closes the carrier and sends PIPE_ABANDON(Pipe ID, ZMUX_PIPE_RESOURCE_LIMIT) on another
    outbound pipe, so that the joiner, which is already ACTIVE, backs off (Section
-   5.7) instead of rejoining at once; never ZMUX_PIPE_FAILED, which it would answer by
-   rejoining. The loop check and the recording that the session now runs over
+   5.7) instead of rejoining at once. The loop check and the recording that the session now runs over
    the carrier are one atomic step of the process.
    An implementation that can still find a loop later (one formed concurrently
    through another session) removes the attachment abruptly with the same code.
@@ -647,14 +645,13 @@ check of SPEC.md Section 6.2:
   `max_record_size`: a lane (Section 5.8).
 
 Any other prefix is rejected as soon as it is seen. A secure carrier transform
-handles its own Establish Profiles and passes first byte `02` on to the core: Join is
-never its concern. An adapter that hands a new stream of
+handles its own Establish Profiles and passes first byte `02` on to the core. An adapter that hands a new stream of
 a connection already carrying pipes of the endpoint directly to the
 endpoint's sessions, without a listener, classifies the same way.
 
 **Lanes and the carrier limits.** The streams that a lane needs are not
 held to the carrier limits of Section 5.6 (the listener, session and source
-bounds and the eviction), and no other stream escapes them. A new stream
+bounds and the eviction). A new stream
 that the adapter delivers with the identity of a multi-stream carrier
 connection is admitted outside those bounds only when,
 at the moment it arrives, the connection carries lane 0 of at least one
@@ -725,13 +722,17 @@ the replay window of Section 4.3.
      usable (Section 11), and it never holds back failover to a
      standby pipe. The only stream data it may have carried is in the first batch;
    - nothing read from the carrier reaches the session. It reads with its own bound,
-     not `max_record_size`: a longer unit fails only the attachment. Any first byte
-     other than `03` is a QX_TRANSPORT_PARAMETERS record only if it begins as one, and
-     one such record is consumed without being processed (a shared listener that
-     sent its parameters before it classified the carrier, SPEC.md Section 13.2 rule 7):
-     it is not counted in any position and is not acknowledged. Anything else, a
-     failed Reply and a CONNECTION_CLOSE included, fails the attachment as a carrier
-     failure (step 5) and is never a session error;
+     not `max_record_size`: a longer unit fails only the attachment.
+     **Leading parameter record.** A listener that accepts both new sessions and
+     joins on one endpoint sends its QX_TRANSPORT_PARAMETERS record on a new
+     bidirectional carrier before it has classified it (SPEC.md Section 13.2
+     rule 7), so on a join carrier that one record may precede the Reply. The
+     joiner reads a first byte other than `03` as such a record only if it begins
+     as one, and consumes at most one without processing it: it counts in no
+     position and is not acknowledged. A listener that accepts only joins sends
+     no parameters on a join carrier. Anything else, a failed Reply and a
+     CONNECTION_CLOSE included, fails the attachment as a carrier failure
+     (step 5) and is never a session error;
    - it does not become SUSPECT and takes no PIPE_PING, since it carries nothing and
      no stall clock runs until it is ACTIVE; its inbound direction is not listed in
      PIPE_ACK;
@@ -865,11 +866,8 @@ Session Locator, comparing it in constant time:
    STOP_SENDING, an HTTP/2 or HTTP/3 stream reset) and does nothing else. A
    session in CLOSING or CLOSED (STATE_MACHINE.md Section 4.1) counts as
    having no such attachment: it takes no new lanes, and the stream creates
-   no state for it. A
-   stream that names another endpoint's session, or a pipe of another
-   connection, is never attributed to a session (a lane copied onto another
-   connection, or forwarded by an intermediary that splits connections, is
-   refused this way), and a writer whose pipe the reader has already given
+   no state for it. A lane copied onto another connection, or forwarded by
+   an intermediary that splits connections, is refused this way, and a writer whose pipe the reader has already given
    up learns of it otherwise (Section 7.3).
 2. Otherwise the stream belongs to that pipe. When lanes are not available
    toward the reader, PIPE_LANE is a frame of a feature not in use, a
@@ -945,8 +943,8 @@ PIPE_ACK Entry {
 - **Lane**: a lane of that pipe (Section 2.5); 0 for a pipe without lanes.
 - **Position**: the sender's receive position on that lane (Section 6.1).
 - **ACK Delay**: microseconds between the moment the sender processed the
-  record that brought the position to this value and the moment it sent the
-  frame.
+  record that brought the lane's position to this value and the moment it
+  sent the frame.
 
 The PIPE_ACK frames that an endpoint sends together, in one batch of
 records, form a **snapshot**. A **complete** snapshot lists every inbound pipe
@@ -955,8 +953,7 @@ including pipes that have ended but whose attachment is not yet retired, and
 for a pipe with lanes every such lane. If the endpoint has sent no complete
 snapshot, or more than one second has elapsed since it sent the last frame
 of its previous complete snapshot, the next snapshot it sends MUST be
-complete. This rule governs the contents of a snapshot that is already due
-to be sent. An endpoint MUST NOT schedule a PIPE_ACK solely to send a
+complete. An endpoint MUST NOT schedule a PIPE_ACK solely to send a
 complete snapshot. A partial snapshot MAY omit pipes and lanes whose
 positions have not changed since the last complete snapshot. A snapshot is
 normally one frame; one that does not fit in a record is split
@@ -1081,8 +1078,7 @@ local; a held pipe never carries it (Section 9.1).
   PIPE_PING under rule 3 of Section 6.3 SHOULD be sent on the outbound
   direction of the pipe pair (the same attachment) on which the PIPE_PING
   arrived, when that direction exists and is neither suspect nor failed, so
-  that a probe measures its own path in both directions and never depends
-  on another one.
+  that a probe measures its own path in both directions.
 
 These copies carry the same value on different pipes. They are an explicit
 exception to the rule that limits are sent only when they increase (SPEC.md
@@ -1093,8 +1089,7 @@ Section 4.3) and are never chargeable (SPEC.md Section 9.4.1).
 For each outbound pipe p the sender keeps an RTT estimate (smoothed_rtt_p,
 rttvar_p), sampled from PIPE_ACK entries as RFC 9002 Section 5 does, with the
 entry's ACK Delay. Estimates are local; the peer sees only their effect on
-timing. A new pipe never inherits another pipe's estimates: until its first
-RTT sample its smoothed_rtt is 333 ms and its rttvar 166.5 ms (RFC 9002
+timing. Until its own first RTT sample a pipe's smoothed_rtt is 333 ms and its rttvar 166.5 ms (RFC 9002
 Section 6.2.2).
 
 ### 6.7 Peer-reported receive quality
@@ -1185,19 +1180,16 @@ the pair at most once for that carrier interval.
 
 **Reception.** Frame decoding and negotiation errors follow SPEC.md
 Section 4.1. The receiver MUST process a negotiated PIPE_QUALITY under
-the following rules regardless of whether or where its record carries a
-PIPE_ACK.
+the following rules, with or without a PIPE_ACK in its record.
 
 The receiver MUST ignore, without closing the session, a PIPE_QUALITY
 frame that the sender is forbidden to send in that position: a second one
 in a record, one in the first record of an attachment or lane, or one in
 0-RTT. The frame counts as discarded and no entry of it is processed. The
 implementation counts it in its quality-report discard count, the same count
-that holds entries discarded under the cumulative delivery bound below. This
-is a different rule from the frame-level error for a PIPE_QUALITY received
-when the feature is not negotiated or PIPE_ACK is not in use (SPEC.md Section
-4.1): that error closes the session, while a PIPE_QUALITY at a forbidden
-position under a negotiated feature never does.
+that holds entries discarded under the cumulative delivery bound below. A
+PIPE_QUALITY received when the feature is not negotiated or PIPE_ACK is not
+in use is a frame-level error instead (SPEC.md Section 4.1).
 
 The receiver MUST ignore an entry if its Pipe ID identifies no current
 inbound attachment, its Lost exceeds Sent, or its Batch Sequence is no
@@ -1249,7 +1241,10 @@ p's carrier, so a pipe with nothing else to write has no write stall while
 they wait.
 
 - p becomes **suspect** when a stall has lasted longer than T_suspect_p,
-  which is at least max(50 ms, 2 x PTO_p). A JOINING pipe has no stall
+  which MUST be at least max(50 ms, 2 x PTO_p) unless p is ACTIVE, the
+  stall is an ack stall, and another outbound pipe in the same session
+  shows current delivery progress. In that case the sender MAY use a
+  shorter threshold, with a floor of 50 ms. A JOINING pipe has no stall
   (Section 5.7 step 3). A DRAINING pipe is only marked suspect and fails
   only as Section 8.2 says (drain deadline, carrier error, abrupt removal).
 - p becomes **failed**:
@@ -1265,11 +1260,10 @@ they wait.
     at least 1 s, while it has none, that is, when p is the **last pipe** of
     its direction (Section 11 uses "usable" in a narrower sense).
 
-A peer that acknowledges as Section 6.3 requires, a shaped peer included,
-therefore never makes a
-working pipe suspect. Acknowledgements MUST NOT be withheld because the pipe
-that would carry them is suspect (Section 11 rule S1), so ack suppression is
-never what makes a pipe fail.
+A sender can mark a working pipe suspect even when the peer acknowledges
+as Section 6.3 requires, because the sender judges when acknowledgements
+arrive. Acknowledgements MUST NOT be withheld because the pipe that would
+carry them is suspect (Section 11 rule S1).
 
 A pipe without unacknowledged ack-eliciting bytes cannot have an ack stall.
 To detect the failure of an idle pipe, and to give the receiver the records
@@ -1362,9 +1356,7 @@ complete record has arrived on it for L_in, measured from its last complete
 record or from the moment it became OPEN, except that when losing it would
 leave the receiver without a live inbound pipe, the receiver may wait longer. A JOINING inbound pipe is bounded
 by the join timeout instead (Section 5.7). With resume in use, the
-receiver then lacks that direction and rejoins it (RESUME.md Section 4.3). A
-pipe that merely carries no application data is never silent this long,
-because probes and their acknowledgements keep arriving.
+receiver then lacks that direction and rejoins it (RESUME.md Section 4.3).
 
 ### 7.4 Reinjection
 
@@ -1396,8 +1388,8 @@ is itself lost with the pipe that carried it is reinjected from that pipe in
 turn. If the suspect pipe recovers, copies already re-sent are harmless
 duplicates; queued reinjections that are now acknowledged are dropped.
 
-Reinjected information is never placed on a held pipe, which is not usable
-(Section 11). If no other usable outbound pipe exists, reinjected information waits for a
+Reinjected information goes only on usable pipes (Section 11), so not on a
+held pipe. If no other usable outbound pipe exists, reinjected information waits for a
 new pipe (and the session may become SUSPENDED, RESUME.md Section 4); when the
 suspect pipe recovers first, the queued reinjections it acknowledges are
 dropped.
@@ -1418,16 +1410,11 @@ copies under EXTENSIONS.md Section 6.9.
 
 #### 7.5.1 Opportunistic reinjection
 
- When a stream has data waiting that the sender cannot send,
-because of the peer's stream or session flow control or because the stream's binding
-waits for its data on another pipe to be acknowledged, and the lowest unacknowledged
-data that blocks it (the **blocking data**) was sent on a pipe p well beyond the
-acknowledgement time it expected for that data, the sender MAY send that data
-again once on another eligible pipe (Section 11).
-- Each byte is re-sent opportunistically at most once. The copies are
-  ordinary STREAM frames; the receiver handles them as duplicates, which are
-  never chargeable (Section 7.6).
-- The trigger is that blocked stream, never a timer.
+While the lowest unacknowledged STREAM range of a stream blocks it, the
+sender MAY send that range again on another eligible outbound pipe of the
+session (Section 11).
+- A sender MUST send at most one opportunistic copy of any byte.
+  The copies are ordinary STREAM frames.
 
 #### 7.5.2 Proactive data copies
 
@@ -1497,7 +1484,7 @@ group; nothing on the wire marks it. An endpoint that removes attachment P grace
 
 1. stops scheduling new stream data and DATAGRAM frames on its outbound
    direction of P, which enters DRAINING. A DRAINING pipe never becomes
-   ACTIVE or SUSPECT again, so a removal is never undone. Control frames may
+   ACTIVE or SUSPECT again. Control frames may
    still use it as Section 11 rule S1 allows, as a last resort, until the
    **PIPE_ABANDON exchange** for P is complete, that is until the endpoint has
    both sent its PIPE_ABANDON for P (handed it to a carrier, on any pipe)
@@ -1558,8 +1545,7 @@ state is freed.  An endpoint
 answers a peer's PIPE_ABANDON once: a copy that arrives again (reinjected by
 the peer, or sent on several pipes) gets no second answer.
 
-**Unilateral retirement.** A peer that never answers must not make the
-endpoint keep the attachment forever. When the endpoint's own PIPE_ABANDON
+**Unilateral retirement.** When the endpoint's own PIPE_ABANDON
 for an attachment has been acknowledged and the peer's PIPE_ABANDON has not
 arrived within
 
@@ -1623,9 +1609,8 @@ PIPE_STATUS Frame {
 }
 ```
 
-- **Status**: 0 available, 1 standby, 2 held (Section 9.1). Status 2 is
-  valid only when holding is negotiated (Section 9.1); otherwise it is a
-  FRAME_ENCODING_ERROR, and so is any other value. With Status 2 the
+- **Status**: 0 available, 1 standby, 2 held (Section 9.1). Any other value
+  is a FRAME_ENCODING_ERROR. With Status 2 the
   receiver ignores Priority, which is still a valid variable-length integer.
 - **Priority**: any value of the variable-length integer range (0 to
   2^62 - 1); lower values are preferred, as with route metrics and RFC 9218
@@ -1638,12 +1623,9 @@ PIPE_STATUS Frame {
   priority added). Each direction of an attachment therefore has its own
   status and priority: an endpoint sets those of its outbound direction
   locally and requests those of the peer's outbound direction with
-  PIPE_STATUS. A received PIPE_STATUS never switches the receiver's own
-  sending on or off, and never changes what it expects to receive: it
-  only enters the effective status and priority of the receiver's
-  outbound direction below. (Some QUIC multipath implementations treat a
-  received PATH_STATUS as a switch for their own sending on that path;
-  that is not the meaning here.)
+  PIPE_STATUS. A received PIPE_STATUS only enters the effective status and
+  priority of the receiver's outbound direction below; it does not switch
+  the receiver's own sending or change what it expects to receive.
 - Sequence numbers are per pipe ID and per sender, strictly increasing, and
   start at 1. Sequence number 0 is the initial request: for the acceptor's
   outbound direction the one in the Hello (Section 5.1), otherwise
@@ -1653,8 +1635,8 @@ PIPE_STATUS Frame {
   latest frame states the complete request, and requests may change at any
   time and as often as the application wants: frames that cross, are
   reordered across pipes or are reinjected (Section 7.4 re-sends only the
-  latest) never undo a newer request, because only a higher sequence number
-  is applied.
+  latest) leave the newest request in force, because only a higher sequence
+  number is applied.
 - Pipe IDs that are not attached, with the rules of PIPE_ABANDON (Section
   8.1):
   - an ID of the receiver's own parity that the receiver has not taken
@@ -1662,8 +1644,7 @@ PIPE_STATUS Frame {
     attachment;
   - an ID of the peer's parity without attachment state, an ID whose
     attachment is retired, or an attachment on which the receiver has no
-    outbound direction: the frame is ignored. A receiver never stores a
-    request for an attachment it does not have; a joiner states its initial
+    outbound direction: the frame is ignored. A joiner states its initial
     request in the Hello and sends PIPE_STATUS only as Section 5.7 step 3 says.
 
 **Effective status and priority of an outbound direction.** For each of the
@@ -1704,22 +1685,18 @@ direction follows (draft-ietf-quic-multipath-21 Section 3.3). Once a
 non-standby outbound pipe of that direction is usable again, which for a
 returning or new pipe means once the sender treats it as usable, an endpoint that sent such a
 takeover request MUST send a PIPE_STATUS restoring its configured request
-(Status standby, the same Priority). A held pipe never takes over: a hold
-is no reason to send such a takeover request, and none is sent for a held
-attachment.
+(Status standby, the same Priority). No takeover request is sent because
+of a hold or for a held attachment.
 
 ### 9.1 Held attachments
 
 A **held** attachment stays joined and probed but carries no traffic of the
 session.
 
-**Negotiation.** The `zmux_pipe_hold` transport parameter (0x023f6bbd) has an
-empty value; a non-empty value is a TRANSPORT_PARAMETER_ERROR. It is sent
-only with `zmux_multipath`, and a receiver ignores it when the peer did not
-send `zmux_multipath`. A zmux endpoint sends it whenever it sends
-`zmux_multipath`. Holding is **negotiated** when both endpoints sent it; like
-every transport parameter it holds for the whole session, resumptions
-included (SPEC.md Section 5.2).
+Holding needs no negotiation: Status 2 is valid in every session in which
+multipath is in use. The parameter ID 0x023f6bbd, once `zmux_pipe_hold`, is
+retired and MUST NOT be reused; endpoints MUST NOT send it, and a receiver
+treats it as an unknown parameter (SPEC.md Section 5.2).
 
 **Holding and release.** An endpoint holds an attachment by sending a
 PIPE_STATUS with Status 2 for it, or by joining it with Status 2 in the Hello
@@ -1728,8 +1705,7 @@ attachment as held, whatever its local settings, and the sender MUST treat
 its own outbound direction of the attachment as held too. An attachment is
 held, in both directions, while either endpoint holds it. Only the holder
 releases its hold, with a later PIPE_STATUS of Status 0 or 1 for the
-attachment, under the sequence rules of Section 9; the receiver of a hold can
-never release it, and a hold never ends by itself. A held attachment that
+attachment, under the sequence rules of Section 9; a hold lasts until then. A held attachment that
 lives through a suspension stays held; a rejoin is held only when its Hello
 has Status 2.
 
@@ -1744,11 +1720,7 @@ of this list that rule S1 of Section 11 allows in that state:
   pipe that is not failed;
 - PADDING, also in records that carry nothing else.
 
-It carries no other frame, in particular no STREAM frame (new data, FIN or
-reinjection), no first batch, no DATAGRAM or DATAGRAM_ACK, no credit or
-BLOCKED frame, RESET_STREAM, RESET_STREAM_AT, STOP_SENDING, PRIORITY_UPDATE,
-GOAWAY, SESSION_EPOCH or QX_PING, no PIPE_STATUS or PIPE_ABANDON for another
-attachment, and no additional copy of Section 6.5. Pending PIPE_ACK follows
+It carries no other frame, including no additional copy of Section 6.5. Pending PIPE_ACK follows
 Sections 6.3 and 6.5 and RESUME.md Section 4.2. The session's keep-alive
 goes on pipes that are not held, or waits as RESUME.md Section 4.2 says.
 The bounded attempt to send pending
@@ -1763,7 +1735,7 @@ suspicion and failure follow Section 7.1 as for any pipe.
 **Receiving on a held attachment.** Frames the peer sent before the hold
 took effect at it, or that were in flight, can still arrive. A receiver MUST
 process every valid frame that arrives on a held attachment as it would on
-any other; such a frame is not an error.
+any other.
 
 ---
 
@@ -1784,9 +1756,8 @@ derived from what the peer offers:
   establishment (a deferred PSK, Section 10.2).
 
 Both enter the session secret when both are set. An endpoint whose first pipe uses
-the secure carrier sets E alone. There is no way to make a session secret without
-either: a secret from empty input keying material does not exist, because anyone who
-saw the bootstrap parameters could compute it.
+the secure carrier sets E alone. A session secret needs at least one of them (Section
+10.3).
 
 Secret Flags in `zmux_multipath` state this choice; they do not negotiate it, and they
 travel in plaintext wherever the bootstrap carrier does. After both parameters are
@@ -1801,7 +1772,7 @@ known:
    source out of the secret.
 3. Equal flags select those sources.
 
-An implementation never sets E on its own. When handshakes are nested, the innermost one that terminates at both
+When handshakes are nested, the innermost one that terminates at both
 endpoints is used; a handshake below it may be terminated by an intermediary. That
 handshake is the secure carrier's, TLS 1.3 or QUIC terminated by the endpoint's own
 process (a TLS connection, or a QUIC connection whose stream is the carrier, RFC 9001
@@ -1909,9 +1880,7 @@ Each carrier of a session has a record mode, fixed by its handshake:
   about a Sealed one. There is no scheduling per mode. An endpoint exposes this weakest
   mode so that a host can authorize by it.
 - The first pipe's mode counts for the session's whole life, after that pipe has retired
-  too: an Unmanaged session stays Unmanaged, because nothing proved who was at the far end of
-  the pipe that made the session, and retiring that pipe neither adds the proof nor undoes
-  what it carried. A joined pipe stops counting once it is retired.
+  too: an Unmanaged session stays Unmanaged. A joined pipe stops counting once it is retired.
 
 ### 10.6 Properties
 
@@ -2024,8 +1993,7 @@ Locator the peer announced for d+1, if any. Rules:
    committed d+1. The session's responder that is Offering and receives offer(d+1)
    discards its private values and its offer, and processes the offer as Stable(d).
 5. An endpoint that still accepts d and receives offer(d+2) first ends its exchange: it uses
-   d+1, deletes d, and then processes the offer as Stable(d+1). An offer(d+2) shows that the
-   peer has committed d+1, so switching and deleting d on it is safe.
+   d+1, deletes d, and then processes the offer as Stable(d+1).
 6. Every other frame is a PROTOCOL_VIOLATION: an Epoch of at least d+3, an Epoch of d+2
    other than an offer in rule 5, or an answer(d+1) at Stable(d).
 7. Deleting an epoch deletes its secret, its join keys and its Locators. Carriers already
@@ -2140,8 +2108,7 @@ gating lets it take the next chunk: pipes of a less-preferred tier (Section
 
 | Item | Default | Reference |
 |---|---|---|
-| zmux_ack_threshold | 65536 bytes | 3.2 |
-| zmux_max_ack_delay | 25 ms | 3.2 |
+| zmux_ack_threshold, zmux_max_ack_delay | the absent values of Section 3.2 | 3.2 |
 | pipe acknowledgement without multipath | `zmux_pipe_ack` sent in every session; PIPE_ACK on pipe 0 by rules 1 and 2 of 6.3, nothing retained | 3.5 |
 | lanes accepted per inbound pipe | absent `zmux_max_lanes` means 1 (no lanes); any value allowed | 3.6 |
 | replay window W | max(64, 2 x (max_pipes + H)) pipe IDs of the peer's parity below and above the highest claimed Pipe ID; at least max_pipes + H | 4.3 |
@@ -2154,7 +2121,7 @@ gating lets it take the next chunk: pipes of a less-preferred tier (Section
 | join refusal backoff | 1 s after the peer's ZMUX_PIPE_RESOURCE_LIMIT refusal or abandonment, doubled per consecutive one, at most 60 s | 5.7 |
 | PIPE_PING | at most 8 per session in any one-second interval | 6.4 |
 | initial RTT of a pipe | 333 ms (rttvar 166.5 ms) until its own first sample | 6.6 |
-| T_suspect | local; at least max(50 ms, 2 x PTO_p) | 7.1 |
+| T_suspect | local; bounds depend on the type of stall and delivery progress | 7.1 |
 | T_fail (another pipe ACTIVE) | local; at least max(2 s, 8 x PTO_p) and T_suspect | 7.1 |
 | last-pipe stall limit T_dead | local; at least T_suspect and 1 s | 7.1 |
 | idle-pipe probe interval | at most 15 s for attachments without an outbound direction at the peer; local on pipe pairs | 7.1 |

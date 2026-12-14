@@ -43,10 +43,10 @@ def examples():
         {"id": "initial_max_stream_data_bidi_local", "value": 262144},
         {"id": "initial_max_stream_data_bidi_remote", "value": 262144},
         {"id": "initial_max_stream_data_uni", "value": 262144},
-        {"id": "initial_max_streams_bidi", "value": 256},
-        {"id": "initial_max_streams_uni", "value": 256},
+        {"id": "initial_max_streams_bidi", "value": 128},
+        {"id": "initial_max_streams_uni", "value": 16},
         {"id": "reset_stream_at", "value": None},
-        {"id": "zmux_datagram_family", "value": None},
+        {"id": "zmux_family", "value": None},
         {"id": "zmux_goaway", "value": None},
         {"id": "zmux_preamble", "value": 4096},
         {"id": "zmux_priority", "value": None},
@@ -57,9 +57,7 @@ def examples():
     ]
     add("1", "tp-zmux-default", "Transport parameters of a zmux endpoint",
         "The first record of a bootstrap pipe: QX_TRANSPORT_PARAMETERS with the recommended "
-        "values, `max_incoming_uni_streams` configured to 256 (unset, "
-        "it would send 16 and raise the limit to 256 on the first accept"
-        "), `zmux_max_lanes` with Max Lanes 258 and a Lane Key (a fixed example "
+        "values, `zmux_max_lanes` with Max Lanes 258 and a Lane Key (a fixed example "
         "here; an endpoint chooses it at random for each session), "
         "and one GREASE parameter (31 x 3 + 27 = 120).",
         [TP(zmux_tp)])
@@ -74,7 +72,7 @@ def examples():
         "16-byte nonce and the 5-byte locator \"LOCAL\"; Join Suites 1 and 2 and Groups 1 "
         "and 2; companions; "
         "zmux_resume 30 s.",
-        [TP([{"id": "zmux_datagram_family", "value": None},
+        [TP([{"id": "zmux_family", "value": None},
              {"id": "zmux_role", "value": {"role": "auto", "nonce": 0x0123456789ABCDEF}},
              {"id": "zmux_multipath", "value": {"flags": 0x04, "nonce": D.LOCAL_NONCE,
                                                 "locator": D.LOCAL_LOCATOR}},
@@ -92,7 +90,7 @@ def examples():
         "A client with remembered plain QMux parameters sends STREAM data in carrier 0-RTT. "
         "Its parameter block is abbreviated here. The STREAM payload starts with application bytes.",
         [TP([{"id": "initial_max_data", "value": 1048576},
-             {"id": "zmux_datagram_family", "value": None}]),
+             {"id": "zmux_family", "value": None}]),
          STREAM(0, b"GET", fin=True)])
     add("2", "stream-continue", "Continuing a stream",
         "Stream 4 data at offset 1200, followed by a second frame for stream 0 that omits its "
@@ -333,7 +331,7 @@ def corpus():
 
     def channel(cid, frame, *, padding=0, pipe_stream_id=None, negotiated=True,
                 limit=1200, compact=False, error=None, note=""):
-        gates = ["max_datagram_frame_size", "zmux_carrier_datagrams", "zmux_datagram_family"]
+        gates = ["max_datagram_frame_size", "zmux_carrier_datagrams", "zmux_family"]
         if negotiated:
             gates.insert(1, "zmux_carrier_datagram_padding")
         prefix = V(pipe_stream_id) if pipe_stream_id is not None else b""
@@ -390,9 +388,9 @@ def corpus():
     channel("channel-datagram-padded-quic", ZDATAGRAM(0, b"a\x00", has_len=False),
             padding=2, pipe_stream_id=0, limit=5,
             note="Pipe Stream ID 0 and two PADDING bytes precede the five-byte frame")
-    channel("channel-datagram-padded-h3",
+    channel("channel-datagram-padded-stream",
             ZDATAGRAM(64, b"\x00\x30\x00", stream=64, context=64, has_len=False), padding=1,
-            note="the HTTP Datagram's Quarter Stream ID is outside these bytes")
+            note="the frame region preserves the stream payload including its trailing zero")
     channel("channel-datagram-padded-at-limit", ZDATAGRAM(0, has_len=False),
             padding=R.LIMITS["max_padded_channel_datagram_size"] - 3, pipe_stream_id=256,
             limit=3, compact=True,
@@ -419,7 +417,7 @@ def corpus():
     ok("qx-ping-0", PING(0))
     ok("qx-pong-max", PONG((1 << 62) - 1))
     ok("tp-empty", TP([]))
-    channel_params = [{"id": "zmux_datagram_family", "value": None},
+    channel_params = [{"id": "zmux_family", "value": None},
                       {"id": "max_datagram_frame_size", "value": 1200},
                       {"id": "zmux_carrier_datagrams", "value": None}]
     padding_param = {"id": "zmux_carrier_datagram_padding", "value": None}
@@ -428,19 +426,25 @@ def corpus():
     ok("tp-deleted-max-pipe-id-ignored", TP([{"id": 0x2A60F18A, "raw": V(15)}]),
        note="0x2a60f18a was zmux_initial_max_pipe_id, deleted before release: now an unknown "
             "parameter, ignored like any other")
-    ok("tp-max-lanes", TP([{"id": "zmux_datagram_family", "value": None},
+    ok("tp-retired-datagram-flows-ignored", TP([{"id": 0x0AF391ED, "raw": b"x"}]),
+       note="0x0af391ed was zmux_datagram_flows, retired: an unknown parameter, ignored "
+            "whatever its value")
+    ok("tp-max-lanes", TP([{"id": "zmux_family", "value": None},
                {"id": "zmux_pipe_ack", "value": None},
                            {"id": "zmux_max_lanes", "value": D.lanes(258, EXAMPLE_LANE_KEY)}]),
        note="the default of 258 lanes and a Lane Key, with pipe acknowledgement")
     ok("tp-zmux-without-family", TP([{"id": "zmux_pipe_ack", "value": None}]),
-       note="zmux evidence without the family parameter: the family, without datagrams")
+       note="zmux parameters without the family parameter: a plain QMux peer")
+    ok("tp-retired-pipe-hold-ignored", TP([{"id": 0x023F6BBD, "raw": b"x"}]),
+       note="0x023f6bbd was zmux_pipe_hold, retired: an unknown parameter, ignored whatever "
+            "its value")
     ok("tp-multipath-locator-255",
-       TP([{"id": "zmux_datagram_family", "value": None},
+       TP([{"id": "zmux_family", "value": None},
                {"id": "zmux_multipath", "value": {"flags": 4, "nonce": bytes(16), "locator": b"L" * 255}},
            {"id": "zmux_session_crypto", "value": {"suites": [1], "groups": [2]}}]),
        note="the longest Session Locator")
     ok("tp-multipath-reserved-secret-flag",
-       TP([{"id": "zmux_datagram_family", "value": None},
+       TP([{"id": "zmux_family", "value": None},
                {"id": "zmux_multipath", "value": {"flags": 0x06, "nonce": bytes(16), "locator": b"L"}},
            {"id": "zmux_session_crypto", "value": {"suites": [1], "groups": [2]}}]),
        note="Secret Flags 0x02 is reserved: sent as 0, ignored on receipt")
@@ -512,8 +516,8 @@ def corpus():
     ok("pipe-status-standby-priority-5", PIPE_STATUS(2, 7, "standby", 5))
     ok("pipe-status-priority-1000", PIPE_STATUS(4, 1, "available", 1000),
        note="priorities need not be small or consecutive")
-    ok("pipe-status-held", PIPE_STATUS(3, 4, "held", 0), gates=ALL_GATES | {"zmux_pipe_hold"},
-       note="Status 2 (held) once zmux_pipe_hold is negotiated; Priority is ignored")
+    ok("pipe-status-held", PIPE_STATUS(3, 4, "held", 0),
+       note="Status 2 (held); Priority is ignored")
     ok("pipe-status-priority-max", PIPE_STATUS(6, 2, "standby", (1 << 62) - 1),
        note="the largest variable-length integer: every priority value is valid")
     ok("pipe-abandon-max-id", PIPE_ABANDON((1 << 62) - 1, 0),
@@ -592,10 +596,8 @@ def corpus():
     bad("pipe-lane-truncated", V(LANE_T) + EXAMPLE_LANE_KEY + V(0), FE, note="Lane missing")
     bad("pipe-lane-short-key", V(LANE_T) + EXAMPLE_LANE_KEY[:15], FE,
         note="a Lane Key of 15 bytes and nothing after it")
-    bad("pipe-status-invalid", V(0x227B2811) + V(0) + V(1) + V(2) + V(3), FE,
-        note="Status 2 (held) without zmux_pipe_hold negotiated")
     bad("pipe-status-3", V(0x227B2811) + V(0) + V(1) + V(3) + V(0), FE,
-        gates=ALL_GATES | {"zmux_pipe_hold"}, note="Status 3 is undefined")
+        note="Status 3 is undefined")
     bad("pipe-status-missing-priority", V(0x227B2811) + V(0) + V(1) + V(0), FE,
         note="the frame ends after Status: Priority is a mandatory field")
     EP_T = R.frame_by_name("SESSION_EPOCH")["first"]
@@ -624,7 +626,7 @@ def corpus():
         ranges=ack_ranges + [(0, 0)])), FE)
     bad("datagram-ack-size", F.encode_frame(dict(ack_ceiling, delay=64)), FE)
     bad("datagram-ack-no-family", F.encode_frame(dack), FE,
-        gates=ALL_GATES - {"zmux_datagram_family"})
+        gates=ALL_GATES - {"zmux_family"})
     bad("datagram-ack-no-capability", F.encode_frame(dack), FE,
         gates=ALL_GATES - {"max_datagram_frame_size"})
     # negotiation gates
@@ -656,8 +658,7 @@ def corpus():
 
     def badtp(cid, params, note=""):
         bad(cid, F.encode_frame(TP(params)), TPE, note=note)
-    badtp("tp-zmux-family-malformed", [{"id": "zmux_datagram_family", "raw": b"x"}])
-    badtp("tp-datagram-flows-retired-nonempty", [{"id": "zmux_datagram_flows", "raw": b"x"}])
+    badtp("tp-zmux-family-malformed", [{"id": "zmux_family", "raw": b"x"}])
     badtp("tp-carrier-datagram-padding-nonempty", channel_params + [dict(padding_param, raw=b"x")])
     badtp("tp-carrier-datagram-padding-without-channel", channel_params[:2] + [padding_param])
     badtp("tp-carrier-datagram-padding-without-datagrams", [channel_params[0], channel_params[2],
@@ -759,11 +760,11 @@ def corpus():
           note="first record on the initiator's first bidirectional stream after a "
           "successful extended CONNECT response; a 1.5 ms idle timeout encodes as 2")
     okrec("tp-resume-duration-rounded",
-          [TP([{"id": "zmux_datagram_family", "value": None},
+          [TP([{"id": "zmux_family", "value": None},
                mp, su, {"id": "zmux_resume", "value": 2}])],
           note="a 1.5 ms Resume Grace encodes as 2")
     okrec("tp-duration-varint-ceiling",
-          [TP([{"id": "zmux_datagram_family", "value": None},
+          [TP([{"id": "zmux_family", "value": None},
                mp, su, {"id": "max_idle_timeout", "value": (1 << 62) - 1},
                {"id": "zmux_resume", "value": (1 << 62) - 1}])],
           note="idle timeout and Resume Grace each saturate at the varint ceiling")
@@ -789,6 +790,42 @@ def corpus():
           "PADDING-only record, is not chargeable; it counts 1 byte in positions")
     badmsg("message-oversize", [F.encode_frames([STREAM(0, b"x" * 16381, has_len=False)])], FE,
            note="16383 bytes against a receiver max_record_size of 16382", max_record_size=16382)
+
+    # --- first bytes of a carrier (SPEC.md Section 6.2, MULTIPATH.md Section 5.5,
+    # secure-carrier/SPEC.md Section 3.3): every Size encoding, shortest or not,
+    # for a session first record and a lane first record.
+    def first(cid, data, expect, accept_lane=False, max_record_size=None, note=""):
+        kw = {} if max_record_size is None else {"max_record_size": max_record_size}
+        got = None
+        for i in range(1, len(data) + 1):
+            got = F.classify_first_bytes(data[:i], accept_lane=accept_lane, **kw)
+            if got != "need-more":
+                break
+        assert got == expect, (cid, got, expect)
+        e = {"id": cid, "kind": "first_bytes", "hex": bytes(data).hex(),
+             "accept_lane": accept_lane, "expect": expect, "decided_at": i, "note": note}
+        if max_record_size is not None:
+            e["max_record_size"] = max_record_size
+        valid.append(e)
+
+    tp_frames = F.encode_frames([TP([{"id": "initial_max_data", "value": 1024}])])
+    lane_frames = F.encode_frames([PIPE_LANE(0, 1, EXAMPLE_LANE_KEY)])
+    for kind, frames_, lane in [("session", tp_frames, False), ("lane", lane_frames, True)]:
+        need = len(F.encode_varint(len(frames_)))
+        for width in (1, 2, 4, 8):
+            if width < need:
+                continue
+            form = "shortest" if width == need else "non-shortest"
+            first(f"first-{kind}-size{width}", F.encode_varint(len(frames_), width) + frames_,
+                  kind, accept_lane=lane, note=f"{width}-byte Size ({form})")
+    first("first-lane-not-accepted", F.encode_varint(len(lane_frames), 8) + lane_frames,
+          "reject", note="PIPE_LANE outside a stream of a known carrier connection")
+    first("first-size8-below-minimum", F.encode_varint(8, 8) + tp_frames[:8], "reject",
+          note="an 8-byte Size of 8 is below the first-record minimum of 9")
+    first("first-size8-above-limit", F.encode_varint(65536, 8) + tp_frames[:8], "reject",
+          max_record_size=65535, note="an 8-byte Size above the receiver's max_record_size")
+    first("first-tls", bytes.fromhex("160301"), "reject",
+          note="a TLS record header is never a first record")
     return valid, invalid
 
 

@@ -25,8 +25,7 @@ idempotent control frames.
 
 ### 1.2 Relationship to QUIC and QMux
 
-zmux is its own protocol. It is not a profile of QMux, and it does not depend
-on QMux being standardized. It keeps a single wire encoding that is compatible
+zmux is its own protocol, independent of QMux standardization. It keeps a single wire encoding that is compatible
 with QMux [QMUX-02]:
 
 - the record framing of QMux-02 Section 3.2 (Section 3 of this document);
@@ -154,7 +153,7 @@ zmux assumes that each pipe:
    duplication, for as long as the pipe is alive;
 2. is congestion controlled by its carrier when it crosses a shared network;
 3. is protected (integrity, confidentiality, peer authentication) by its
-   carrier unless the endpoints deliberately run without protection (Section
+   carrier unless the endpoints run without protection (Section
    14.1).
 
 These are the properties QMux-02 Section 3.1 requires of its transport,
@@ -252,7 +251,8 @@ parameter accepts. If absent, the limit is 16382. A value below 16382 is a
 TRANSPORT_PARAMETER_ERROR.
 
 - A sender MUST NOT send a record whose Size exceeds the peer's limit. Before
-  the peer's transport parameters have been processed, the limit is 16382.
+  the peer's transport parameters have been processed, the limit is the
+  absent value above.
 - Wherever this specification compares received data with a limit that the
   receiver "has advertised", it means the largest value the receiver has
   written to a pipe, not values it has decided on but not yet sent.
@@ -278,8 +278,7 @@ Section 2.5), MUST carry records of every Size up to 8192 bytes (on a message-fr
 carrier, messages of up to 8192 bytes). A sender MAY write smaller records than the
 peer's limit allows on a carrier that cannot take larger ones, a limit of the carrier
 that both of its ends know (as they know its framing, Section 3.4) and that is never
-negotiated, but such a limit is never below 8192. A carrier that cannot carry
-8192-byte records is not a zmux carrier.
+negotiated, but such a limit is never below 8192.
 
 Every frame except STREAM, DATAGRAM and PIPE_ACK encodes in at most 8192 bytes, so it
 fits in one record on any carrier. DATAGRAM_ACK uses this bound
@@ -385,7 +384,7 @@ With message framing:
 | QX_PING | 0x348c67529ef8c7bd-0x348c67529ef8c7be | QMux-02 4.3 | always |
 | GOAWAY | 0x1911f43e | EXTENSIONS.md 3 | `zmux_goaway` in use |
 | PRIORITY_UPDATE | 0x073d08cf | EXTENSIONS.md 5 | `zmux_priority` in use |
-| DATAGRAM_ACK | 0x28bbd99f | EXTENSIONS.md 6.10 | both sent `zmux_datagram_family` and the reporting endpoint advertised a positive `max_datagram_frame_size` |
+| DATAGRAM_ACK | 0x28bbd99f | EXTENSIONS.md 6.10 | both sent `zmux_family` and the reporting endpoint advertised a positive `max_datagram_frame_size` |
 | PIPE_ACK | 0x0b2b3eeb | MULTIPATH.md 6 | `zmux_multipath` or `zmux_pipe_ack` in use |
 | PIPE_QUALITY | 0x0d869ed8 | MULTIPATH.md 6.7 | peer-reported receive quality in use |
 | PIPE_LANE | 0x3a05a1c9 | MULTIPATH.md 5.8 | lanes available toward the receiver (MULTIPATH.md 3.6); first frame of a lane only; the sender may add only PADDING (receiver discard rule in MULTIPATH.md 6.7) |
@@ -423,7 +422,7 @@ of an application action on the stream or in response to STOP_SENDING (RFC
 9000 Section 3.5). The zmux stack never resets a stream on its own initiative
 because of a peer protocol violation (Section 9.3); the only stack-initiated
 stream terminations are the REJECTED cases of EXTENSIONS.md Sections 3.4
-and 7.2 (after GOAWAY, and new peer streams under local memory pressure).
+and 7.2 (after GOAWAY).
 RESET_STREAM_AT is used as specified in reliable-stream-reset-11 Sections 4
 and 5; zmux endpoints always advertise `reset_stream_at` (Section 5.3). In a
 session that is not a multipath session, a sender MUST have sent every byte
@@ -560,8 +559,7 @@ QX_TRANSPORT_PARAMETERS Frame {
 The 8-byte encoding of the type is `ff 51 53 30 0d 0a 0d 0a`.
 QMux-02 renders these bytes as "\xffQMX\r\n\r\n"; that rendering is wrong (the
 second to fourth bytes are ASCII "QS0"), and the numeric value
-0x3f5153300d0a0d0a is the normative one. It is what deployed QMux
-implementations send.
+0x3f5153300d0a0d0a is the normative one.
 
 Rules:
 
@@ -573,10 +571,8 @@ Rules:
    close the session with PROTOCOL_VIOLATION when the first frame of an
    inbound bootstrap pipe is not QX_TRANSPORT_PARAMETERS, or when a
    QX_TRANSPORT_PARAMETERS frame appears in any other position, on any
-   joined pipe or on any lane. The one exception is a record that a shared listener sent
-   before it knew the carrier was a join: a joiner discards a
-   QX_TRANSPORT_PARAMETERS record that leads the inbound direction of a new
-   attachment without processing it (MULTIPATH.md Section 5.7 step 3).
+   joined pipe or on any lane, except the leading parameter record of a join
+   carrier (MULTIPATH.md Section 5.7 step 3).
 3. Until it has processed the peer's transport parameters, an endpoint MUST
    NOT send any frame other than QX_TRANSPORT_PARAMETERS, PADDING, QX_PING
    and CONNECTION_CLOSE, except plain QMux early data under Section 6.1.2.
@@ -608,12 +604,12 @@ Rules:
 | Parameter | ID | Absent means | zmux endpoints send | Notes |
 |---|---|---|---|---|
 | max_idle_timeout | 0x01 | no idle timeout | 30000 (ms) | Section 6.4 |
-| initial_max_data | 0x04 | 0 | 1048576 | session receive window |
+| initial_max_data | 0x04 | 0 | 1048576 | session receive window; Section 8.5 |
 | initial_max_stream_data_bidi_local | 0x05 | 0 | 262144 | |
 | initial_max_stream_data_bidi_remote | 0x06 | 0 | 262144 | |
 | initial_max_stream_data_uni | 0x07 | 0 | 262144 | |
-| initial_max_streams_bidi | 0x08 | 0 | 256 | Section 8.5 |
-| initial_max_streams_uni | 0x09 | 0 | 16 by default, raised to 256 with MAX_STREAMS when the application first accepts a unidirectional stream (Section 8.5 rule 4); the configured value, at once, when the application sets `max_incoming_uni_streams` | Section 8.5 |
+| initial_max_streams_bidi | 0x08 | 0 | 128 by default | Section 8.5 |
+| initial_max_streams_uni | 0x09 | 0 | 16 by default; raised later with MAX_STREAMS | Section 8.5 |
 | reset_stream_at | 0x1d | not supported | always (empty value) | reliable-stream-reset-11 Section 3 |
 | max_datagram_frame_size | 0x20 | 0 (not supported) | its own `max_record_size` (65535) when datagrams are enabled | EXTENSIONS.md Section 6 |
 | max_record_size | 0x0571c59429cd0845 | 16382 | 65535 | Section 3.2 |
@@ -638,8 +634,8 @@ ignore them (QMux-02 Section 5.1).
 | zmux_goaway | 0x04528a5f | EXTENSIONS.md 3 |
 | zmux_preamble | 0x0439e07a | EXTENSIONS.md 4 |
 | zmux_priority | 0x31e7139d | EXTENSIONS.md 5 |
-| zmux_datagram_flows | 0x0af391ed | retired (EXTENSIONS.md Section 6.2) |
-| zmux_datagram_family | 0x27e7a042 | Section 5.5 |
+| zmux_datagram_flows | 0x0af391ed | retired, an unknown parameter (EXTENSIONS.md Section 6.2) |
+| zmux_family | 0x27e7a042 | Section 5.5 |
 | zmux_carrier_datagrams | 0x3d274c5f | EXTENSIONS.md 6.8 |
 | zmux_carrier_datagram_padding | 0x2071d4ee | EXTENSIONS.md 6.8 |
 | zmux_multipath | 0x30dc2978 | MULTIPATH.md 3 |
@@ -650,27 +646,21 @@ ignore them (QMux-02 Section 5.1).
 | zmux_max_ack_delay | 0x17fa1ed6 | MULTIPATH.md 3 |
 | zmux_max_lanes | 0x27856ef0 | MULTIPATH.md 3.6 |
 | zmux_session_crypto | 0x026f24b5 | MULTIPATH.md 3.7 |
-| zmux_pipe_hold | 0x023f6bbd | MULTIPATH.md 9.1 |
+| zmux_pipe_hold | 0x023f6bbd | retired, an unknown parameter (MULTIPATH.md Section 9.1) |
 | zmux_resume | 0x0d5778ce | RESUME.md 3 |
 
 ### 5.5 Protocol family and features in use
 
 An endpoint implementing this specification MUST send the empty transport
-parameter `zmux_datagram_family` (0x27e7a042) in every bootstrap, on every
-carrier, independently of its datagram capability. For family identification,
-the names in Section 5.4 are zmux evidence. The receiver MUST validate the
-complete peer parameter block under Section 5.2 and Section 6.2 of
-EXTENSIONS.md before applying any application frame, including one in the
-same record.
+parameter `zmux_family` (0x27e7a042) in every bootstrap, on every
+carrier, independently of its datagram capability. The receiver MUST
+validate the complete peer parameter block under Section 5.2 before applying
+any application frame, including one in the same record.
 
-- A validated block containing `zmux_datagram_family` identifies the peer as
+- A validated block containing `zmux_family` identifies the peer as
   belonging to the same zmux family.
-- A validated block containing zmux evidence but not `zmux_datagram_family`,
-  whether or not it contains the retired `zmux_datagram_flows`, also
-  identifies the same family, with which datagrams are not in use
-  (EXTENSIONS.md Section 6.2).
-- A validated block containing no zmux evidence identifies a plain QMux peer
-  (Section 13).
+- Any other validated block identifies a plain QMux peer (Section 13),
+  whatever other zmux parameters it carries.
 
 Only same-family peers use the zmux features below. Family identification
 is fixed for the lifetime of the session.
@@ -776,7 +766,8 @@ is complete when it connects. This is the one gate on carrier input:
    adapter's underlying stack, lets it write and the handshake metadata its
    session configuration depends on is known: after the ClientHello as TLS
    1.3 or QUIC half-RTT data, after secure-carrier message 1 as message 2
-   data (Profiles 1 and 3), and otherwise as the first bytes at completion.
+   data (Profiles 1 and 3, when the server embeds them there,
+   secure-carrier Section 6.3), and otherwise as the first bytes at completion.
    The point is fixed by the stack, not configurable, and is the same whether
    or not the listener selects its session configuration per peer. The block
    MAY depend on the handshake metadata a per-peer configuration selects by
@@ -816,9 +807,7 @@ is complete when it connects. This is the one gate on carrier input:
    handshake failure locally, as for the handshake timeout of Section 6.1 step 4.
 
 So the core never processes parameters before the carrier is complete, and
-the exporter (MULTIPATH.md Section 10.2) is always readable by then. Since
-rule 3 restricts only replies, these rules change nothing on the wire: a peer
-sees the same bytes and at most a later reply to its early data. An extension
+the exporter (MULTIPATH.md Section 10.2) is always readable by then. An extension
 could process early input before completion. Such an extension, negotiated
 per peer, relaxes this gate and Section 6.1.2's remembered-zmux prohibition,
 and defines its own pre-completion rules.
@@ -841,10 +830,8 @@ using the carrier protocol. Section 6.5 governs closing an established
 zmux session.
 
 The server's parameters go out as rule 4 of carrier handshake completion
-says. A listener that accepts both new
-sessions and joins on one endpoint does the same: a joiner discards a
-QX_TRANSPORT_PARAMETERS record that leads the inbound direction of a join
-carrier (Section 13.2 rule 7).
+says, also at a listener that accepts both new sessions and joins (MULTIPATH.md
+Section 5.7 step 3).
 
 #### 6.1.1 Pairing split carriers
 
@@ -852,7 +839,6 @@ Split bootstrap is an optional feature (CONFORMANCE.md Section 2, C-11). It
 serves only deployments that have no bidirectional carrier at all; an
 implementation that does not offer it accepts only a bidirectional bootstrap
 carrier, and its listener closes a carrier that arrives with a pairing token.
-Nothing on the wire depends on whether an endpoint offers it.
 
 When the only carriers available are unidirectional (for example an HTTP POST
 request body for the uplink and an HTTP GET response body for the downlink),
@@ -905,9 +891,7 @@ A zmux endpoint MUST wait for the peer's current transport parameters
 before sending application frames in a zmux session (Section 5.1).
 A host declaration, prior session or cached parameter block cannot confirm
 the family of the current peer. A sender MUST NOT use a remembered parameter
-block containing zmux evidence to send carrier early application data.
-`zmux_datagram_family` is taken from the current bootstrap and is never a
-remembered capability for 0-RTT.
+block containing `zmux_family` or any other zmux parameter to send carrier early application data.
 
 The only application frames permitted before receipt of the peer's current
 parameters are STREAM frames in QMux-02 carrier 0-RTT (QMux-02 Sections 4.2
@@ -916,12 +900,29 @@ MUST bind those remembered parameters and the carrier's authorization for
 0-RTT to a plain QMux resumption context. A context that has been shared
 with a zmux endpoint or whose family is uncertain MUST NOT authorize
 application early data. The sender MUST use the QMux-02 stream encoding
-and the remembered limits while that early data is in flight. A receiver
-MUST accept early application frames only for a plain QMux resumption context,
-after validating the peer's parameter block and obtaining the carrier's
-acceptance of the early data. A receiver MUST close with PROTOCOL_VIOLATION
-on carrier early application frames from a same-family peer. The carrier's replay precautions apply to plain QMux
-early data (RFC 8446 Section 8).
+and the remembered limits while that early data is in flight.
+
+A receiver applies one rule to every frame of carrier early data, once the
+carrier handshake is complete and before applying any of it. The carrier
+supplies the evidence: whether it accepted the early data and bound it to a
+plain QMux resumption context. Where the carrier cannot prove that binding
+itself (a QUIC stack may issue tickets before the peer's family is known),
+the evidence may come from host configuration that asserts every ticket of
+that endpoint belongs to plain QMux peers alone. QX_TRANSPORT_PARAMETERS, PADDING, QX_PING
+and CONNECTION_CLOSE are processed as usual. Every other frame is an
+application frame, and the receiver MUST close with PROTOCOL_VIOLATION
+unless all of the following hold:
+
+1. the carrier supplied that evidence; an unknown context, or one the carrier
+   cannot attribute to plain QMux alone, does not count;
+2. the peer's validated parameter block in the same early data identifies a
+   plain QMux peer (Section 5.5);
+3. the frame is a STREAM frame.
+
+Early data that the carrier rejected never reaches the receiver: the peer
+sends its first record and its stream data again after the handshake, and
+the receiver processes them as ordinary input. The carrier's replay
+precautions apply to plain QMux early data (RFC 8446 Section 8).
 
 The sender MUST treat application data refused by the carrier's 0-RTT verdict
 as unsent and repeat the bootstrap after the carrier handshake. The same holds
@@ -970,9 +971,7 @@ same application.
   identifier that the client offered either as it is or as its alias; when
   it selected an alias, the session follows QMux-02 semantics all the same.
   A client offers its configured identifiers and MAY append their aliases
-  after them. No other form is an alias: draft-00 forms (`qmux-00`,
-  `qmux-00.<application>`), whose record format differs, are never accepted
-  through this rule.
+  after them.
 
   | Configured | Also accepted | Not accepted (examples) |
   |---|---|---|
@@ -997,9 +996,11 @@ validate the first record of a bootstrap pipe incrementally, byte by byte as
 the bytes arrive, and MUST reject the pipe as soon as the received prefix
 cannot begin a valid first record:
 
-- the Size field, once complete, MUST be at least 9 and at most the
-  receiver's own `max_record_size` (a peer that has processed the
-  receiver's parameters may send first records larger than 16382, for example
+- the Size field, in any of its variable-length integer encodings (1, 2, 4
+  or 8 bytes, shortest or not), once complete, MUST be at least 9 and at most
+  the receiver's own `max_record_size` (a peer that has processed the
+  receiver's parameters may send first records larger than the absent
+  `max_record_size` of Section 3.2, for example
   a split-bootstrap responder or a QMux peer that coalesces frames after its
   parameters);
 - the next 8 bytes MUST be `ff 51 53 30 0d 0a 0d 0a`.
@@ -1142,7 +1143,7 @@ limits (Section 8.3). An endpoint that closes a session:
    which the wait then also covers.
 2. MUST then shut down the write side of every outbound pipe gracefully (for
    example a TCP FIN or a TLS close_notify), on every lane of a pipe with
-   lanes, never abortively at this point.
+   lanes.
 3. SHOULD keep reading every inbound pipe until the peer shuts down its write
    side, the peer's CONNECTION_CLOSE has been read on that pipe (the peer
    sends nothing after it), or the **linger timeout** expires, discarding what it reads without
@@ -1331,9 +1332,9 @@ The stream index of a stream is its identifier shifted right by two bits.
   check this and, if it does, MUST treat a mismatch as PROTOCOL_VIOLATION.
   Receive buffering is bounded by the stream's advertised limit (Section 8);
   a receiver MUST NOT discard data that is within the limit, and data beyond
-  the limit is a FLOW_CONTROL_ERROR. How the peer fragments the data is
-  never a violation and never charged (Section 9.4.1): the memory it could
-  cost is bounded by the receiver's representation (Section 9.8).
+  the limit is a FLOW_CONTROL_ERROR. A receiver MUST NOT reject an
+  otherwise legal frame or close the session because of fragmentation
+  or the number of disjoint ranges (Sections 9.4.1 and 9.8).
 
 ### 7.4 Stream states and acknowledgement
 
@@ -1490,12 +1491,12 @@ or was discarded on arrival (after STOP_SENDING, for example).
      the scope's window. 
 4. **Session credit (receiver policy).** A receiver keeps a local **buffer
    cap** on its unread buffered bytes, at least the sum of the stream
-   windows it offers: for each stream type, the peer's stream limit times
-   that type's initial stream window, plus the windows of its own open
-   bidirectional streams. While its unread buffered bytes stay below the
-   cap, it MUST release session credit for a byte when the byte is
-   buffered, so that data one stream leaves unread cannot hold back the
-   session credit of the others. A byte buffered at or above the cap, or
+   windows it offers: for each stream type, the current peer concurrency
+   limit (Section 8.5) times that type's initial stream window, plus the
+   windows of its own open bidirectional streams. While its unread buffered bytes stay below the
+   cap and there is no memory pressure, it MUST release session
+   credit for a byte when it is buffered, so that data one stream leaves
+   unread cannot hold back the session credit of the others. A byte buffered at or above the cap, or
    while the receiver is under memory pressure, MAY hold its session credit
    until it is consumed (as above), never longer. The wire rules are rules 2 and 3.
 5. Credit updates SHOULD be coalesced per scope and sent with the next
@@ -1519,8 +1520,7 @@ in the remaining credit, although some credit remains, SHOULD send
 DATA_BLOCKED or STREAM_DATA_BLOCKED carrying the current limit at once. The
 indivisible unit is the first STREAM frame of a stream with its preamble
 (EXTENSIONS.md Section 4.2), which must be sent whole.  Conforming zmux implementations send it
-(CONFORMANCE.md Section 2, C-5). These frames are advisory: a receiver takes no mandatory
-action on them, and their absence never delays credit (Section 8.3).
+(CONFORMANCE.md Section 2, C-5).
 
 ### 8.5 Stream concurrency credit
 
@@ -1528,34 +1528,28 @@ action on them, and their absence never delays credit (Section 8.3).
    its type from the moment it is opened (explicitly or implicitly) until its
    state is discarded (Section 7.6), whichever endpoint terminated it and
    however it was terminated.
-2. An endpoint MUST NOT raise MAX_STREAMS for a stream before that stream's
-   state has been discarded. In particular, a stream that the peer opened and
-   reset before the application accepted it still returns its credit only
-   after the application has accepted and released it, and an endpoint MUST
-   offer such streams through accept like any other. The only streams that
-   are never offered are those the stack rejects (Section 7.6).
-3. An endpoint SHOULD raise MAX_STREAMS as streams are discarded, and SHOULD
+2. An endpoint MUST NOT return a stream's credit in MAX_STREAMS before that
+   stream's state has been discarded. In particular, a stream that the peer
+   opened and reset before the application accepted it still returns its
+   credit only after the application has accepted and released it, and an
+   endpoint MUST offer such streams through accept like any other. The only
+   streams that are never offered are those the stack rejects (Section 7.6).
+3. The **concurrency limit** of a stream type is the number of concurrent
+   peer streams of that type the endpoint currently commits to. It MUST NOT
+   be lower than the initial limit the endpoint advertised for that type.
+   An endpoint SHOULD raise MAX_STREAMS as streams are discarded, and SHOULD
    coalesce the increases into one frame per batch. It MUST raise the limit
    no later than when the number of streams of a type discarded since the
    last raise reaches half of that type's concurrency limit, rounded up.
-   When it raises the limit, the new value MUST be the initial limit of that
-   type plus the number of streams of that type discarded so far, so that the
-   number of streams the peer can have open stays constant (RFC 9000 Section
-   4.6). The exception is an endpoint that has sent GOAWAY: it raises
-   MAX_STREAMS no more (EXTENSIONS.md Section 3.3). Memory pressure is not an
-   exception: an endpoint that cannot afford new streams keeps raising
-   MAX_STREAMS and rejects new peer streams with ZMUX_REJECTED instead
-   (EXTENSIONS.md Section 7.2); rejected streams are
-   discarded at once and return their credit like any other.
-4. **Staged unidirectional credit (local policy).** An endpoint MAY
-   advertise a small `initial_max_streams_uni` and raise unidirectional
-   stream credit only when its application first accepts a unidirectional
-   stream (the first accept call, even one that has to wait): it then sends
-   MAX_STREAMS (unidirectional) with its full concurrency N, and from then on
-   N is the initial limit of rule 3. zmux implementations do this by
-   default, advertising 16 and raising to N = 256, unless the application
-   configures its incoming unidirectional concurrency, which they then
-   advertise at once in their transport parameters, 0 included.  An endpoint that has sent GOAWAY raises no credit.
+   When it raises the limit, the new value MUST be at least the concurrency
+   limit of that type plus the number of streams of that type discarded so
+   far (RFC 9000 Section 4.6). After sending GOAWAY, an endpoint stops
+   raising MAX_STREAMS (EXTENSIONS.md Section 3.3). Rejected streams return
+   their credit when discarded as in Section 7.6.
+4. A receiver MAY advertise initial stream counts and an initial session
+   byte limit smaller than it is configured for and raise them later, at
+   times of its choosing. A receiver MUST NOT revoke advertised byte
+   or stream credit. The peer uses the limits actually advertised.
 
 
 
@@ -1570,8 +1564,7 @@ mode.
 
 An endpoint MUST keep reading every inbound pipe and processing complete
 records regardless of whether the application reads any stream, accepts
-streams or reads datagrams (QMux-02 Section 6). It MUST NOT couple pipe reads
-to application reads of a single stream, and MUST NOT stop reading because an
+streams or reads datagrams (QMux-02 Section 6), and MUST NOT stop reading because an
 accept queue, a datagram queue or an outbound queue is full. The amount of
 data it may have to buffer is bounded by the flow-control limits it has
 advertised, the stream-count credit and the datagram queue limit (Section
@@ -1592,8 +1585,7 @@ endpoint keeps at most a fixed amount of pending response state:
 | PIPE_ABANDON | at most one pending PIPE_ABANDON per pipe |
 | any change to a limit | the latest value per scope (MAX_DATA, MAX_STREAM_DATA per stream, MAX_STREAMS per type) |
 
-Pending control information MUST be held as coalesced state per scope, never
-as an unbounded queue of frames. Because the number of streams is bounded by
+Pending control information MUST be held as coalesced state per scope. Because the number of streams is bounded by
 credit, and per-pipe state by the cap of unretired attachments and the replay
 window (MULTIPATH.md Sections 5.4 and 4.3), the total pending control state
 of a session is bounded even when the peer stops reading.
@@ -1665,7 +1657,7 @@ Two exemptions apply to the list:
    chargeable, except PIPE_PING (NE-2).
 
 A STREAM frame that carries new data is never chargeable, however little it
-carries and wherever it lands relative to data already received.  Section 9.8 bounds the memory fragmentation could cost.
+carries and wherever it lands relative to data already received.  The resource bounds of Section 9.8 apply.
 
 #### 9.4.2 The budget
 
@@ -1705,9 +1697,7 @@ A compliant peer follows these rules:
    7.4 and 7.5.
 5. It cuts new stream data into frames of whatever size its writes and
    its scheduler produce and, in a multipath session, sends them on any
-   pipes, in any order across pipes (Section 7.3). Nothing bounds how
-   small or how scattered they are, because new data is never charged
-   (Section 9.4.1).
+   pipes, in any order across pipes (Section 7.3).
 
 A compliant peer therefore stays within the budget of Section 9.4.2.
 
@@ -1741,12 +1731,12 @@ Extension points are exercised so that they do not ossify [RFC9170]:
 | Resource | Bound |
 |---|---|
 | partially received record | the local `max_record_size` per pipe; with lanes (MULTIPATH.md Section 2.5) at most one per lane, whose bytes are part of what the carrier connection's own receive window admits, so they need no bound of their own |
-| stream receive buffers | the advertised stream limits; per session the buffer cap plus one session window (Section 8.3 rule 4); across sessions, new grants are limited by the listener's memory budget |
+| stream receive buffers | the advertised stream limits; per session the buffer cap plus one session window (Section 8.3 rule 4) |
 | reassembly in multipath sessions | the same limits (no separate reorder limit is needed, RFC 9000 Section 21.7) |
 | memory per byte held | received stream data held for the application in a session, in order or out of order, MUST cost at most a fixed multiple of the sum of its streams' spans (a stream's span runs from the offset the application has read up to, to the highest offset received, which flow control charges to the stream and the session, Section 8.2), plus a constant per stream and the read buffer that each pipe or lane (MULTIPATH.md Section 2.5) is being read into, however the peer fragments and frames it: bookkeeping per range and any part of a receive buffer the data keeps alive count |
 | implicitly opened streams | the advertised stream-count limits (RFC 9000 Section 21.8) |
 | pending response state | Section 9.2 |
-| received datagrams not yet read | queue limits in datagrams and a session-wide byte limit, which also covers datagrams held for streams not yet opened; excess datagrams are dropped (EXTENSIONS.md Section 6.5) |
+| received datagrams not yet read | queue limits in datagrams and a session-wide byte limit, covering all destinations including unopened streams and entries awaiting rate limits; excess datagrams are dropped (EXTENSIONS.md Section 6.5) |
 | pipes | at most max_pipes + H unretired attachments joined by the peer (MULTIPATH.md Section 5.4 step 9, Section 8.4), which bounds PIPE_ACK snapshots (split across frames when needed), and the replay window for IDs without attachment state (MULTIPATH.md Section 4.3) |
 | early bytes before carrier handshake completion | the carrier's early-data limit and the handshake timeout (Section 6.1) |
 | unauthenticated carriers (pending joins, unpaired split-bootstrap carriers) | per-listener, per-session and per-source counts and the first-record timeout (MULTIPATH.md Section 5.6, Section 6.1.1) |
@@ -1764,9 +1754,6 @@ Extension points are exercised so that they do not ossify [RFC9170]:
 |---|---|---|
 | transport error codes | CONNECTION_CLOSE 0x1c, PIPE_ABANDON | the zmux protocol (this document and RFC 9000 Section 20.1) |
 | application error codes | CONNECTION_CLOSE 0x1d, RESET_STREAM, RESET_STREAM_AT, STOP_SENDING, GOAWAY | the application; EXTENSIONS.md Section 7 defines conventions |
-
-A stack never places a transport error code in a stream-level frame, and an
-application never chooses a transport error code.
 
 ### 10.2 Transport error codes
 
@@ -1888,8 +1875,7 @@ inconsistent.
 
 ## 13. QMux compatibility
 
-Plain-QMux interoperability in the degenerate case is a hard invariant of
-zmux. No extension may weaken it.
+Plain-QMux interoperability (Section 1.2) holds for every extension.
 
 ### 13.1 Detection
 
@@ -1920,12 +1906,9 @@ A zmux endpoint whose peer is a plain QMux peer is a QMux-02 endpoint:
    carrier is available. A listener that accepts both new sessions and pipe
    joins on one endpoint does not know yet whether a new bidirectional
    carrier starts a session or a join (MULTIPATH.md Section 5.5). It MUST
-   send its parameters on it all the same, at the point rule 4 of carrier
-   handshake completion (Section 6.1) gives: when the carrier turns out to
-   be a join, the joiner discards that leading record (MULTIPATH.md Section
-   5.7 step 3) and the acceptor counts its outbound position from the end of
-   it (MULTIPATH.md Section 5.4 step 8). A listener that accepts only joins
-   sends no parameters on a join carrier.
+   send its parameters on it at the point rule 4 of carrier handshake
+   completion (Section 6.1) gives; a join carrier then follows MULTIPATH.md
+   Section 5.7 step 3.
 8. **Bounded exception: idle timer and keep-alive.** QMux-02 Section 7.1
    restarts the idle timer on every record sent. A zmux endpoint does not
    restart it for a sent record that carries only QX_PING requests and
@@ -1983,7 +1966,7 @@ the contents of an otherwise opaque field between endpoints of that family.
 Endpoints select optional features using the capabilities advertised at
 bootstrap, independently of library release numbers. Transport parameters are
 fixed for the session. Section 5.5 defines how a receiver identifies the
-family, including when the peer omits the datagram family parameter.
+family, including when the peer omits the family parameter.
 
 zmux follows draft-ietf-quic-qmux-02 and
 draft-ietf-quic-reliable-stream-reset-11, whose wire format is identical to

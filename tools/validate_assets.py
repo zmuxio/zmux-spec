@@ -139,9 +139,6 @@ def check_registry():
         vals = zmux_values(kind, items, key)
         for name, v in vals:
             CHECKS["registry"] += 1
-            suffix = R.ALLOCATION_SUFFIX.get((kind, name), 0)
-            if R.allocation(kind, name, suffix) != v:
-                fail(f"registry: {kind} {name} 0x{v:x} does not match the allocation method")
             if not (1 << 14) <= v < (1 << 30):
                 fail(f"registry: {kind} {name} 0x{v:x} outside [2^14, 2^30)")
             if R.is_grease_tp(v) or R.is_grease_tlv(v):
@@ -319,6 +316,17 @@ def check_corpus():
     for line in (ROOT / "fixtures/wire/valid.ndjson").read_text().splitlines():
         e = json.loads(line)
         b = bytes.fromhex(e.get("hex", ""))
+        if e["kind"] == "first_bytes":
+            CHECKS["corpus"] += 1
+            kw = {"max_record_size": e["max_record_size"]} if "max_record_size" in e else {}
+            got, at = None, 0
+            for at in range(1, len(b) + 1):
+                got = F.classify_first_bytes(b[:at], accept_lane=e["accept_lane"], **kw)
+                if got != "need-more":
+                    break
+            if (got, at) != (e["expect"], e["decided_at"]):
+                fail(f"corpus: {e['id']}: first bytes give {got} at {at}")
+            continue
         gates = set(e["gates"])
         limits = e.get("limits")
         try:
@@ -409,7 +417,7 @@ OPS = {
     "pipe_down": ({"dir", "how"}, {"pipe", "carrier", "lane"}),
     "set_writable": ({"pipe", "writable"}, set()),
     "peer_send": (set(), {"pipe", "carrier", "records", "hex", "chunks", "invalid", "messages",
-                          "messages_hex", "carrier_early"}),
+                          "messages_hex", "carrier_early", "early_context"}),
     "peer_datagram": ({"pipe", "hex"}, set()),
     "api": ({"call", "args"}, {"bind", "expect"}),
     "expect_frames": ({"pipe", "frames", "match"}, {"lane", "one_credit_per_record"}),

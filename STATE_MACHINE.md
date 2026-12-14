@@ -2,8 +2,7 @@
 
 Status: normative summary. The rules are defined in SPEC.md, MULTIPATH.md,
 RESUME.md and EXTENSIONS.md; this document collects them as state machines.
-Where a table here and a referenced section disagree, the referenced section
-wins and the disagreement is a defect of this document.
+The referenced sections prevail.
 
 ---
 
@@ -43,7 +42,7 @@ receiving part: Recv -> Size Known -> Data Recvd -> Data Read
 | Release | After both parts are terminal, the stream waits for the application's release before its state is discarded and its credit returns. | SPEC 7.6, 8.5 |
 | Answer to STOP_SENDING | Once a sending part has received STOP_SENDING, it sends no new data and no FIN; it answers with RESET_STREAM or RESET_STREAM_AT. | SPEC 4.3 |
 | PRIORITY_UPDATE in any state | PRIORITY_UPDATE is permitted in every state of a part the receiver sends on and opens peer-initiated bidirectional streams. | EXTENSIONS 5.4 |
-| Rejection | A peer stream at or above a GOAWAY watermark the endpoint sent, or a new peer stream arriving while the listener is under local resource pressure, is rejected by the stack and never offered; a stream the application rejects was offered, but none of its data was read. Either way the endpoint sends RESET_STREAM(ZMUX_REJECTED) on its sending part (bidirectional streams), which moves that part to Reset Sent, and STOP_SENDING(ZMUX_REJECTED) on its receiving part, which then waits for the peer's reset or FIN. | EXTENSIONS 3.4, 7.2 |
+| Rejection | A peer stream at or above a GOAWAY watermark the endpoint sent is rejected by the stack and never offered; a stream the application rejects was offered, but none of its data was read. Either way the endpoint sends RESET_STREAM(ZMUX_REJECTED) on its sending part (bidirectional streams), which moves that part to Reset Sent, and STOP_SENDING(ZMUX_REJECTED) on its receiving part, which then waits for the peer's reset or FIN. | EXTENSIONS 3.4, 7.2 |
 | Duplicates and reordering | In multipath sessions, every frame may be duplicated or reordered. A frame that does not advance a state is ignored. | MULTIPATH 7.6 |
 
 ### 2.3 Life cycle of a stream record
@@ -70,9 +69,8 @@ receiving part: Recv -> Size Known -> Data Recvd -> Data Read
 - A peer stream that becomes TERMINAL before it is offered is still offered
   (with its preamble, data and final status) and must be released by the
   application before it is discarded (SPEC 8.5).
-- A stream rejected by the stack (REJECTED above) was never offered, so no
-  application release is needed; it is discarded as soon as both parts are
-  terminal (SPEC 7.6). A stream the application rejects is an ordinary
+- A stream rejected by the stack (REJECTED above) is discarded as soon as
+  both parts are terminal, without an application release (SPEC 7.6). A stream the application rejects is an ordinary
   OFFERED stream and is discarded when it is released.
 
 ### 2.4 Frames by state
@@ -105,7 +103,7 @@ implementation reports to its application. "Remote" means the peer caused it.
 | session closed by peer CONNECTION_CLOSE | the data received before it, for as long as the read drain lasts (SPEC 6.5), then session error with the peer's code | session error with the peer's code at once |
 | session closed locally or by timeout | session error with the local reason | same |
 
-A stream-level outcome never closes the session (SPEC 9.3). When several
+A stream-level outcome affects only its stream (SPEC 9.3). When several
 apply, the first one that happened wins, except that a session error replaces
 an in-progress blocking wait of any kind: a blocked writer or reader is woken
 with the session error as soon as the session ends. The one exception is a
@@ -147,24 +145,24 @@ expires (SPEC 6.5), and only then the session error.
 
 "Stall" is an ack stall or a write stall (MULTIPATH 7.1). T_dead is the
 stall limit of the last pipe of a direction (MULTIPATH 7.1). All durations follow the boundary convention of SPEC 1.3 (a stall
-"longer than T" means one that has lasted T). A DRAINING pipe never returns
-to ACTIVE or SUSPECT: a stall of T_suspect only marks it suspect, which
-moves it to the end of the pipe choice of MULTIPATH 6.5 and reinjects its
-unacknowledged information. A JOINING pipe has no stall clock: it fails only
+"longer than T" means one that has lasted T). A stall of T_suspect on a
+DRAINING pipe marks it suspect, which moves it to the end of the pipe choice
+of MULTIPATH 6.5 and reinjects its unacknowledged information; the pipe stays
+DRAINING. A JOINING pipe has no stall clock: it fails only
 on a carrier error, a failed Reply or the join timeout (MULTIPATH 5.7, Join
 deadline), and t_ref starts when it becomes ACTIVE.
 
 | From | Event | To | Actions |
 |---|---|---|---|
 | (none) | session established: pipe 0 (both bootstrap carriers) | ACTIVE | t_ref starts at establishment; its RTT state starts from the initial values or the test hook |
-| (none) | joiner allocates pipe ID and writes the Hello | JOINING | no record on it; not usable, so it never holds back failover to a standby pipe; stream data only in the first batch, while no outbound pipe is usable (MULTIPATH 5.2, 5.7, 11.1 rule S1) |
+| (none) | joiner allocates pipe ID and writes the Hello | JOINING | no record on it; not usable; stream data only in the first batch, while no outbound pipe is usable (MULTIPATH 5.2, 5.7, 11.1 rule S1) |
 | (none) | acceptor's join with a down or bidi direction becomes Confirmed | ACTIVE | acceptor writes a record carrying a complete PIPE_ACK snapshot (when it has an entry), PIPE_PING and its PIPE_STATUS request, if any, within max_ack_delay (MULTIPATH 5.4 step 8) |
 | JOINING | Reply verified with decision 0 | ACTIVE | writes the confirmation, then the first record (MULTIPATH 5.2, 5.7 step 4); stall clocks start |
 | JOINING | Reply verified with decision 1 | RETIRED | close carrier; no PIPE_ABANDON; refusal backoff (MULTIPATH 5.7 step 1) |
 | JOINING | carrier error, failed Reply, anything else read before the Reply, no Reply within the join timeout (MULTIPATH 5.7, Join deadline), or removal (local, or PIPE_ABANDON received) | FAILED | reinject the first batch; PIPE_ABANDON(ZMUX_PIPE_FAILED) on another pipe; never a session error |
 | ACTIVE | ack stall or write stall longer than T_suspect (ack stalls only while the endpoint has a live inbound pipe) | SUSPECT | stop new stream data; reinject; take back frames not yet handed to the adapter; PIPE_PING |
 | ACTIVE | another attachment of the same joiner and non-zero fate group failed abruptly, that attachment's graceful removal had not started (no PIPE_ABANDON(NO_ERROR) sent or received for it) and it was not abandoned with ZMUX_PIPE_RESOURCE_LIMIT (MULTIPATH 7.1), and this pipe has unacknowledged ack-eliciting bytes | SUSPECT | as above (an idle pipe is probed instead) |
-| SUSPECT | acknowledged position advances and the carrier accepts writes | ACTIVE | drop reinjections now acknowledged |
+| SUSPECT | the cumulative acknowledged position has advanced since this pipe entered SUSPECT, and the carrier accepts writes (a write completes or the carrier becomes writable again; an explicit refusal is not acceptance). The two conditions may become true in either order: the sender re-evaluates on acknowledgement progress, on write completion and on restored writability. Progress is reset on each entry to SUSPECT, so a repeated old acknowledgement does not count | ACTIVE | drop reinjections now acknowledged |
 | SUSPECT (confirmed) | stall longer than T_fail while another outbound pipe is ACTIVE and not held; stall longer than T_dead while none is; in both cases ack stalls count only while the endpoint has a live inbound pipe | FAILED | close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED) |
 | SUSPECT | carrier error, abrupt removal, PIPE_ABANDON(error) received | FAILED | close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED) if not yet sent |
 | ACTIVE | carrier error, abrupt removal, PIPE_ABANDON(error) received | FAILED | reinject; close carrier; PIPE_ABANDON(ZMUX_PIPE_FAILED), or ZMUX_PIPE_RESOURCE_LIMIT for a removal for a local resource limit or a loop (MULTIPATH 8.3) |
@@ -222,12 +220,11 @@ above are taken at the pipe's cumulative acknowledgement point (MULTIPATH
 end" apply to any lane and fail the whole pipe; a graceful end is the
 graceful end of every lane at a record boundary (MULTIPATH 7.3, 8.2); and
 "count positions; acknowledge" counts each lane's position (MULTIPATH 6.1).
-A lane that names no live pipe is closed without any transition, and a
-writer's lane that ends before it is confirmed (a PIPE_ACK position above 0
-on it, within the join timeout, MULTIPATH 5.7) is refused, also without any
-transition (MULTIPATH 5.8); only confirmed lanes fail their pipe, and on
-the reader's side an inbound lane that ends before its second record is no
-event.
+Only confirmed lanes fail their pipe: a lane that names no live pipe is
+closed, a writer's lane that ends before it is confirmed (a PIPE_ACK position
+above 0 on it, within the join timeout, MULTIPATH 5.7) is refused (MULTIPATH
+5.8), and on the reader's side an inbound lane that ends before its second
+record is no event.
 
 | Pipe state (outbound) | Lanes the writer may open |
 |---|---|
@@ -247,7 +244,7 @@ carrier below has no attachment state on the acceptor until Confirmed:
 | Joiner | HelloSent | JOINING |
 | Joiner | Proven, decision 0 | ACTIVE, inbound OPEN |
 | Acceptor | classified to step 6 of MULTIPATH 5.4 | none; holds a slot |
-| Acceptor | Unconfirmed | none; the Pipe ID's bit is set, the first batch applied; no cap check, no eviction, no effect on suspension |
+| Acceptor | Unconfirmed | none; the Pipe ID's bit is set, the first batch applied |
 | Acceptor | Confirmed | ACTIVE and OPEN by direction; cap check and displacement happen here |
 
 ### 3.5 Attachments without multipath

@@ -37,9 +37,8 @@ Three independent questions are answered by three mechanisms:
 | Does this carrier belong to this session? | Join (Section 11) |
 | Are this carrier's records protected here? | Record mode |
 
-A failure never changes the protection in place: no end falls back to another
-mode or profile on the same carrier. Choosing differently requires a new
-carrier and is a decision of the host.
+After a failure no end falls back to another mode or profile on the same
+carrier. Choosing differently requires a new carrier and is a decision of the host.
 
 ## 3. Profiles
 
@@ -123,11 +122,15 @@ first message.
 3. `b[0]` is 2: `join`.
 4. `b[0]` is 6 or 7: `reserved`, treated as an unknown Profile.
 5. Otherwise apply the first record test of `SPEC.md` Section 6.2. On a byte
-   stream: a Size of at least 9 and at most the largest record size, as a varint of
-   1, 2 or 4 bytes, then a byte `ff` or `ba`. On a message carrier: `ff` or `ba` at
-   once. The result is `record`, `other`, or, when `b` ends before the
-   test can finish, `incomplete` with the total length needed: the varint's length
-   plus 1, at most 5. A first byte of `16` followed by `03` is `other`.
+   stream: a Size of at least 9 and at most the largest record size, as a varint in
+   any of its encodings (1, 2, 4 or 8 bytes, shortest or not), then a byte `ff` or
+   `ba`. On a message carrier: `ff` or `ba` at once. The result is `record`,
+   `other`, or, when `b` ends before the test can finish, `incomplete` with the total
+   length needed: the varint's length plus 1, at most 9. A first byte of `16`
+   followed by `03` is `other`, and so is a Size whose bytes received so far already
+   exceed the largest record size. This coarse test and the full test of `SPEC.md`
+   Section 6.2 accept the same Size encodings; the full test then checks the whole
+   frame type.
 
 A host that reads `incomplete` reads more, within its own time limit. `dispatch.json`
 gives cases for both framings.
@@ -183,7 +186,7 @@ in early data.
 After acceptance, exactly the token is consumed in binary form and zero body
 bytes are consumed in header form. Admission precedes the inner protocol.
 
-Admission success alone establishes no peer identity. An endpoint MUST NOT
+An endpoint MUST NOT
 expose the ticket ID or its attributes to an application as the session
 principal unless the token is bound or an inner Profile 1 or 3 handshake
 has independently authenticated that principal with a separate credential.
@@ -378,8 +381,7 @@ Requirements:
    record of the carrier, the session's `CONNECTION_CLOSE`, an application close with
    the code and reason the host gives or else a transport close `CONNECTION_REFUSED`,
    and then closes the carrier. The client holds the session's parameters already and
-   ends with that error, which is terminal: it neither resumes nor redials on it. On the
-   wire this is an ordinary record after the handshake followed by the carrier's close.
+   ends with that error, which is terminal: it neither resumes nor redials on it.
 5. An end that decrypts a peer static key equal to its own fails at once with
    `peer_is_self`, before the next token. This holds for every Profile.
 6. A message shorter than its pattern requires fails with `malformed` before any
@@ -442,14 +444,13 @@ checks run in the order: `Type` varint (rule 3 before rule 1); `Length` varint (
 (rule 2); if the type is known, its value (Section 6.4, 11.3); if unknown, rule 4.
 
 1. `Type` and `Length` are shortest varints.
-2. Types strictly increase through the payload. No type repeats. There are no
-   exceptions: padding is one item, and a credential is one item.
+2. Types strictly increase through the payload, so no type repeats: padding is one
+   item, and a credential is one item.
 3. Bytes after the last complete item are invalid: no truncated item, no trailing
    bytes.
 4. A type is *known* in a message when Section 6.3 allows it there. An unknown type
    with low bit 1 fails the handshake. An unknown type with low bit 0 is skipped.
-   A type placed in a message that does not know it is simply unknown there, whatever
-   another message makes of it: its value is not examined, and its low bit decides. The
+   A type placed in a message that does not know it is unknown there: its value is not examined, and its low bit decides. The
    one exception is application data in message 1 of Profiles 4 and 5 (Section 6.9).
 
 ### 6.2 Types
@@ -460,7 +461,6 @@ checks run in the order: `Type` varint (rule 3 before rule 1); `Length` varint (
 | 1 | credential | Section 6.4 |
 | 2 | application data | Section 6.9 |
 | 3 | carrier first bytes | the initial zmux bytes from the sender |
-| 4 | accepts session first bytes in message 2 | empty |
 | 8 | proof | Section 6.7 |
 | 5 | join pipe | Section 11.3 |
 | 6 | frames | Section 11.3 |
@@ -488,16 +488,18 @@ Padding is known everywhere and omitted from the table.
 
 | Message | XXhfs+psk0 (Profiles 1, 3) | XXhfs (Profiles 4, 5) |
 |---|---|---|
-| 1 | 2, 4 | none |
+| 1 | 2 | none |
 | 2 | 1, 2, 3, 8 | 1, 2, 8 |
 | 3 | 1, 2, 3, 8 | 1, 2, 3, 8 |
 | Join Hello | 5, 6, 9 | |
 | Join Reply | 6, 7, 9 | |
 
-In Profiles 1 and 3 the client MAY send type 4 in message 1 to offer to receive
-carrier first bytes in message 2. The server MUST NOT send carrier first bytes
-in message 2 unless the client sent this item. When the server omits carrier
-first bytes, it sends its session parameter record after the handshake.
+In Profiles 1 and 3 a server sends carrier first bytes in message 2 whenever its session
+parameter record fits there. Carrier first bytes in message 2 begin with the server's
+session parameter record (`SPEC.md` Section 5.1), and the client hands them to zmux once
+message 2 verifies (Section 5 rule 3). When message 2 carries none, the server sends its
+session parameter record after the handshake, as the first record of the carrier. A
+client MUST accept the server's parameters on either path.
 
 Message 2 of XXhfs does not authenticate the client, so carrier first bytes are not
 known there. A sender MUST NOT place a type in a message that does not know it, odd or
@@ -652,8 +654,7 @@ carrier in the middle of a record is the same carrier failure.
 A sealed carrier is closed as SPEC.md Section 6.5 says: its write side is shut down
 after the last record, and it is read and discarded until the peer's end or the linger
 timeout before it is closed, so that the peer reads the records sent before the end. An end of the carrier at a record boundary, such as a TCP FIN, ends the carrier and
-says nothing else. It does not mean that data or a stream ended normally, and it closes
-no stream. It is not authenticated. A session judges only by authenticated zmux frames. Normal
+says nothing else: it closes no stream and is not authenticated. A session judges only by authenticated zmux frames. Normal
 closure is expressed by them, and an end that they do not make expected is a pipe
 failure (SPEC.md Section 6.4, MULTIPATH.md Section 7.3): the session recovers the pipe's
 information as after any failure. A graceful removal ends its pipe this way too, and its
@@ -673,9 +674,8 @@ and integrity of records, as declared by the configuration of both ends rather t
 inferred from the presence of an exporter. The carrier MUST be end to end,
 so a QUIC stream qualifies and a stream multiplexed inside the
 connection by H2 or a similar layer does not. A Hello in Bound MUST NOT be sent as
-carrier early data. This constrains only the sender: a receiver never sees carrier
-early data before completion (`SPEC.md` Section 6.1, carrier handshake completion),
-so there is no second gate here.
+carrier early data. A receiver sees no carrier early data before completion
+(`SPEC.md` Section 6.1, carrier handshake completion) and needs no check of its own.
 
 The Binding identifies the secure connection, not a stream: QUIC streams of one connection
 share it.
@@ -915,10 +915,10 @@ result. A cut is treated as in Section 4.1, and a ciphertext shorter than a tag 
 `malformed`.
 
 Reading a Reply: the joiner classifies the next bytes. Empty on a byte stream is
-`incomplete`. A first byte `03` is the Reply: no first record begins with it. Anything
-else can only be the transport parameters record that a shared listener writes first:
-the session layer consumes at most one such record before calling the protocol layer,
-which then sees the Reply first and treats any other first byte as `malformed`. Bytes the
+`incomplete`. A first byte `03` is the Reply: no first record begins with it. The
+session layer first consumes the leading parameter record, if any (`MULTIPATH.md`
+Section 5.7 step 3); the protocol layer then treats any first byte other than `03` as
+`malformed`. Bytes the
 joiner reads before the Reply is proven are not delivered to the session.
 
 ### 11.3 Payloads
@@ -930,9 +930,8 @@ Hello and Reply carry the payload of Section 6, with the known types of Section 
     join decision (7) = 0 accept | 1 refuse
     key share (9)     = Group(varint) ‖ Share
 
-- *join pipe* is required in Hello. `Direction` is 0 up, 1 down, 2 bidi. `Status` is 0
-  or 1, and also 2 when the session negotiated held attachments (`MULTIPATH.md` Section
-  9.1). Other values are `bad_field`, and so is a Hello with `Status` 2 whose *frames*
+- *join pipe* is required in Hello. `Direction` is 0 up, 1 down, 2 bidi. `Status` is 0,
+  1 or 2 (held, `MULTIPATH.md` Section 9.1). Other values are `bad_field`, and so is a Hello with `Status` 2 whose *frames*
   item is not empty. Varints are shortest. A missing item is
   `missing_field`, checked after the whole payload has parsed.
 - *join decision* is required in Reply, one byte. It is the acceptor's read-only
@@ -991,7 +990,7 @@ output. `‖` joins without length prefixes: each input is self-delimiting given
   random value of the process, so that the Hello fails as `auth` like any wrong key.
 - `join_psk` remains usable while its epoch is kept, also after pipe 0 has gone.
 - `join_psk` MUST NOT be derived from a session secret made with empty input keying
-  material. There is no mode without a real session secret.
+  material.
 - Every Hello and every Reply MUST take an R that the end has never used before, also
   across copies of a cloned or restored process (Section 5 rule 10). A receiver does
   not check how R was made. An end SHOULD make R as
@@ -1096,5 +1095,4 @@ of its random values; its priority; and vectors.
 Every Establish Profile combines X25519 with ML-KEM-768, and each shared secret enters the
 chaining key through `MixKey`. Session data has the protection of the carrier that carries
 it (Section 7.2). Profiles 1 and 3 send the client's Handle in the clear, so Establishes made
-with one Handle are linkable; Joins of one epoch share a Locator. A receiver that sets a lower
-limit for a Hello (Section 4.1) keeps it at 8192 bytes or above.
+with one Handle are linkable; Joins of one epoch share a Locator.

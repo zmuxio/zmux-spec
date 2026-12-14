@@ -29,13 +29,11 @@ the source agree, and that every zmux value obeys Section 2.
 
 ### 2.1 Ranges
 
-- zmux never allocates a frame type, transport parameter or transport error
-  code below 2^14. Values below 2^14 belong to QUIC and its IANA registries
-  (RFC 9000 Section 22); zmux only uses them as QUIC defines them.
-- zmux-allocated values lie in [2^14, 2^30): they encode in four bytes, are
-  outside the QUIC Standards Action range, and avoid every IANA QUIC
-  registration as of 2026-11-10 (RFC 9000 Section 22.1.2 recommends values of
-  2^14 and above, chosen at random).
+- Frame types, transport parameters and transport error codes below 2^14
+  belong to QUIC and its IANA registries (RFC 9000 Section 22); zmux uses them
+  as QUIC defines them.
+- zmux-allocated values lie in [2^14, 2^30): they encode in four bytes and
+  avoid every IANA QUIC registration as of 2026-11-10.
 - Values at and above 2^30 (eight-byte encodings) are left to QUIC and QMux,
   which use them for provisional registrations (for example QMux's
   QX_TRANSPORT_PARAMETERS), and to experiments (Section 2.5).
@@ -45,15 +43,16 @@ the source agree, and that every zmux value obeys Section 2.
 
 ### 2.2 Allocation method
 
-zmux values are derived deterministically so that anyone can recompute them:
+A zmux codepoint value is derived deterministically:
 
     v = 2^14 + (first 8 bytes of SHA-256("zmux <kind> <name>[#i]") as a big-endian integer)
               mod (2^30 - 2^14)
 
-where `<kind>` is `frame`, `transport_parameter` or `transport_error`, and i
-(written only when non-zero) is the smallest integer that avoids a collision
-with an IANA registration, another zmux value, or a GREASE value. The table
-`ALLOCATION_SUFFIX` in the source records each non-zero i.
+where `<kind>` is `frame`, `transport_parameter` or `transport_error`, `<name>`
+is the new entry's name, and i (written only when non-zero) is the smallest
+integer that avoids a collision with an IANA registration, another zmux value,
+or a GREASE value. Once assigned, the value recorded in the tables of this
+document is authoritative; renaming an entry keeps its value.
 
 ### 2.3 Policies
 
@@ -77,9 +76,8 @@ The zmux registries follow the QUIC policies of RFC 9000 Section 22.1:
 
 A new frame type or transport parameter MUST:
 
-1. be negotiated: a new frame type is gated on a transport parameter, and is
-   never sent to a peer that did not announce it (SPEC.md Section 5.5), so
-   that plain-QMux interoperability (SPEC.md Section 13) is preserved;
+1. be negotiated: a new frame type is gated on a transport parameter
+   (SPEC.md Section 5.5);
 2. be idempotent: duplicates and late, outdated copies have no further effect
    (SPEC.md Section 4.1 rule 5);
 3. state its retransmission rule for multipath sessions (MULTIPATH.md Section
@@ -92,8 +90,7 @@ A new frame type or transport parameter MUST:
    an existing opaque field within that family (SPEC.md Section 13.5).
 6. if it may be the first frame on a carrier (SPEC.md Section 6.2,
    MULTIPATH.md Section 5.5), have a type whose encoding does not begin
-   with `03`, so that a Size of 0x16 is never followed by 0x03 and a first
-   record never begins with `16 03` (Section 8.2).
+   with `03` (Section 8.2).
 
 ### 2.5 Experiments
 
@@ -134,7 +131,7 @@ between endpoints under common control. They are never registered.
 | QX_PING | 0x348c67529ef8c7bd-0x348c67529ef8c7be | QMux-02 | - | yes | never | SPEC.md#4.5 |
 | GOAWAY | 0x1911f43e | zmux | zmux_goaway | yes | current-value | EXTENSIONS.md#3 |
 | PRIORITY_UPDATE | 0x073d08cf | zmux | zmux_priority | yes | latest-per-stream | EXTENSIONS.md#5 |
-| DATAGRAM_ACK | 0x28bbd99f | zmux | zmux_datagram_family and max_datagram_frame_size | no | never | EXTENSIONS.md#6.10 |
+| DATAGRAM_ACK | 0x28bbd99f | zmux | zmux_family and max_datagram_frame_size | no | never | EXTENSIONS.md#6.10 |
 | PIPE_ACK | 0x0b2b3eeb | zmux | zmux_multipath or zmux_pipe_ack | no | never | MULTIPATH.md#6.2 |
 | PIPE_QUALITY | 0x0d869ed8 | zmux | zmux_peer_quality and (zmux_multipath or zmux_pipe_ack) | no | never | MULTIPATH.md#6.7 |
 | PIPE_LANE | 0x3a05a1c9 | zmux | zmux_max_lanes | yes | never | MULTIPATH.md#5.8 |
@@ -171,8 +168,8 @@ Retired IDs remain reserved and MUST NOT be reassigned.
 | initial_max_stream_data_bidi_local | 0x05 | QUIC/QMux, varint | 0 | 262144 | SPEC.md#5.3 |
 | initial_max_stream_data_bidi_remote | 0x06 | QUIC/QMux, varint | 0 | 262144 | SPEC.md#5.3 |
 | initial_max_stream_data_uni | 0x07 | QUIC/QMux, varint | 0 | 262144 | SPEC.md#5.3 |
-| initial_max_streams_bidi | 0x08 | QUIC/QMux, varint | 0 | 256 | SPEC.md#5.3 |
-| initial_max_streams_uni | 0x09 | QUIC/QMux, varint | 0 | 16 (raised to 256 by MAX_STREAMS on the first accept), or the configured value | SPEC.md#5.3 |
+| initial_max_streams_bidi | 0x08 | QUIC/QMux, varint | 0 | 128 | SPEC.md#5.3 |
+| initial_max_streams_uni | 0x09 | QUIC/QMux, varint | 0 | 16 by default (increases by MAX_STREAMS) | SPEC.md#5.3 |
 | ack_delay_exponent | 0x0a | QUIC v1, prohibited (TRANSPORT_PARAMETER_ERROR) | - | - | SPEC.md#5.2 |
 | max_ack_delay | 0x0b | QUIC v1, prohibited (TRANSPORT_PARAMETER_ERROR) | - | - | SPEC.md#5.2 |
 | disable_active_migration | 0x0c | QUIC v1, prohibited (TRANSPORT_PARAMETER_ERROR) | - | - | SPEC.md#5.2 |
@@ -188,7 +185,7 @@ Retired IDs remain reserved and MUST NOT be reassigned.
 | zmux_preamble | 0x0439e07a | zmux, varint | not supported | 4096 (less when the stream windows are smaller) | EXTENSIONS.md#4 |
 | zmux_priority | 0x31e7139d | zmux, empty | not supported | always | EXTENSIONS.md#5 |
 | zmux_datagram_flows | 0x0af391ed | zmux, retired | - | never | EXTENSIONS.md#6.2 |
-| zmux_datagram_family | 0x27e7a042 | zmux, empty | plain QMux if there is no other zmux evidence | always | SPEC.md#5.5 |
+| zmux_family | 0x27e7a042 | zmux, empty | plain QMux | always | SPEC.md#5.5 |
 | zmux_carrier_datagrams | 0x3d274c5f | zmux, empty | not supported | when datagrams are enabled and a pipe carrier can have a datagram channel | EXTENSIONS.md#6.8 |
 | zmux_carrier_datagram_padding | 0x2071d4ee | zmux, empty | not supported | with zmux_carrier_datagrams when channel padding is supported | EXTENSIONS.md#6.8 |
 | zmux_multipath | 0x30dc2978 | zmux, multipath | not supported | when max_pipes > 1 or resume is enabled | MULTIPATH.md#3 |
@@ -196,7 +193,7 @@ Retired IDs remain reserved and MUST NOT be reassigned.
 | zmux_pipe_ack | 0x34b47621 | zmux, empty | not supported | always | MULTIPATH.md#3.5 |
 | zmux_ack_time | 0x3746be20 | zmux, empty | not supported | with zmux_pipe_ack or zmux_multipath | MULTIPATH.md#6.2 |
 | zmux_peer_quality | 0x0e078660 | zmux, empty | not supported | when peer-reported receive quality is enabled | MULTIPATH.md#6.7 |
-| zmux_pipe_hold | 0x023f6bbd | zmux, empty | not supported | with zmux_multipath | MULTIPATH.md#9.1 |
+| zmux_pipe_hold | 0x023f6bbd | zmux, retired | - | never | MULTIPATH.md#9.1 |
 | zmux_ack_threshold | 0x2762c7e5 | zmux, varint | 65536 | omitted (65536) | MULTIPATH.md#3 |
 | zmux_max_ack_delay | 0x17fa1ed6 | zmux, varint | 25 | omitted (25) | MULTIPATH.md#3 |
 | zmux_max_lanes | 0x27856ef0 | zmux, lanes | 1 lane (no lanes) | always: Max Lanes 258 (max_lanes) and a random 16-byte Lane Key | MULTIPATH.md#3.6 |
@@ -329,8 +326,7 @@ The block 0x5a4d0000 to 0x5a4d0fff is reserved for zmux conventions
 
 The types that may be first frames, QX_TRANSPORT_PARAMETERS and
 PIPE_LANE, are encoded beginning with `ff` and `ba`. A Join Hello begins with
-the byte `02` (secure-carrier/SPEC.md Section 3.3), which no first record can. A type added
-later that may be a first frame never begins with `03` (Section 2.4 item 6).
+the byte `02` (secure-carrier/SPEC.md Section 3.3), which no first record can.
 
 ### 8.3 Secure carrier values
 
@@ -346,7 +342,6 @@ later that may be a first frame never begins with `03` (Section 2.4 item 6).
 | payload type | 1 | credential |  |
 | payload type | 2 | application data |  |
 | payload type | 3 | carrier first bytes |  |
-| payload type | 4 | accepts session first bytes in message 2 |  |
 | payload type | 5 | join pipe |  |
 | payload type | 6 | frames |  |
 | payload type | 7 | join decision |  |

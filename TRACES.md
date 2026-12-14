@@ -23,8 +23,7 @@ under test), against a scripted **peer**. The runner:
 - controls a virtual clock that starts at 0 ms. Time moves only at `advance`
   steps, and the runner fires every local timer that is due.
 
-The runner does not interpret the peer's behaviour: the peer's bytes are
-fully scripted.
+The peer's bytes are fully scripted.
 
 ---
 
@@ -38,10 +37,8 @@ fully scripted.
 | `fixtures/wire/valid.ndjson`, `fixtures/wire/invalid.ndjson` | the wire corpus (CONFORMANCE.md Section 4) |
 | `fixtures/capsules.json` | packet stream capsule vectors (EXTENSIONS.md Section 12), format in its `format` field |
 
-The traces test what a peer observes or relies on. Local sending policy
-within the bounds the documents state is independent of the public traces.
-Datagram traces can fix a policy through test hooks to exercise a wire
-constraint.
+The traces test what a peer observes or relies on. Datagram traces can fix
+a local policy through test hooks to exercise a wire constraint.
 
 Every trace file is NDJSON: one JSON object per line. The first line is the
 header (Section 4); every following line is a step (Section 5). Byte strings
@@ -69,10 +66,9 @@ are lowercase hex.
   `zmux_multipath` and `zmux_max_lanes` (`{"max_lanes": n, "lane_key": hex}`). Some values are below what the API lets an application
   configure (for example `zmux_preamble`, `zmux_ack_threshold` and
   `max_datagram_frame_size`, and the windows, stream limit and preamble limit
-  used to keep traces small), so the runner sets them through the test hooks of Section 3.3. The
-  scripted peers of many traces advertise less than the floor as well, or
-  omit parameters every zmux endpoint sends (`zmux_pipe_ack`), which a
-  receiver can handle in the scripted peer.
+  used to keep traces small), so the runner sets them through the test hooks of Section 3.3. Scripted
+  peers may likewise advertise values below the floor or omit parameters such
+  as `zmux_pipe_ack`.
 - **config**: local settings that are not transport parameters, with the
   following names (`handshake_timeout`, `keep_alive_period`, `max_pipes`,
   `scheduler`, `resume_timeout`, `enable_datagrams`, `peer_quality`,
@@ -146,11 +142,12 @@ Three SHOULD/MAY choices are fixed in test mode, without a hook:
   when its sender wants another lane, within the peer's
   `zmux_max_lanes` and MULTIPATH.md Section 5.8; a carrier without `conn`
   offers no lanes;
-- a local endpoint that accepts carriers waits for the first record's
-  prefix before it sends its transport parameters (the MAY of SPEC.md 13.2
-  rule 7), so it never writes a leading QX_TRANSPORT_PARAMETERS record on a
-  join carrier; traces of the joiner's side send one where they test the
-  rule (MULTIPATH.md 5.7 step 3).
+- the local endpoint's listener starts no session on a bidirectional
+  carrier: sessions start on `bootstrap` carriers or on split pairs
+  (SPEC.md 6.1.1), so it is a listener that accepts only joins and writes no
+  QX_TRANSPORT_PARAMETERS record on a join carrier (MULTIPATH.md 5.7 step 3;
+  SPEC.md 13.2 rule 7 does not apply to it); traces of the joiner's side
+  send a leading parameter record where they test that rule.
 
 Everything else the local endpoint sends is determined by the specification
 and the trace, except where an expectation uses a wildcard.
@@ -193,7 +190,7 @@ session ends, so later carriers still reach it.
 | `carrier_handshake_done` | `pipe` or `carrier`, optional `early_data` (`rejected`) | the handshake of a carrier attached with `handshake` completes; with `early_data: "rejected"` the carrier rejected the local initiator's early data |
 | `carrier_handshake_failed` | `pipe` or `carrier` | that handshake fails: the carrier reports an error on every direction, and the local endpoint reports the local reason `HANDSHAKE_FAILED` (Section 6), on a `seal` carrier as on any other |
 | `pipe_down` | `pipe` (with optional `lane`, Section 5.1.1) or `carrier`, `dir`, `how` (`eof` or `error`) | the carrier reports an end of stream or an error on that direction (with `pipe`, on that lane, by default lane 0); on an outbound lane, the peer closed or reset the stream |
-| `set_writable` | `pipe`, `writable` (bool) | stop or resume taking bytes from the local endpoint's outbound pipe (every lane of it), as a full or drained kernel buffer would |
+| `set_writable` | `pipe`, `writable` (bool) | `false` explicitly signals a full carrier buffer and refuses further writes on every lane of the outbound pipe until `true` restores writability. Neither value reports a byte count, changes committed bytes or simulates a write in progress or a local rate limit |
 
 A carrier with `channel: true` offers a carrier datagram channel. At the
 adapter boundary, the runner routes the native payload to the named pipe
@@ -220,8 +217,10 @@ from completion on.
 
 On an initiator bootstrap, `remembered_plain` supplies a plain QMux
 parameter set and provides a carrier that accepts its 0-RTT. An inbound
-`peer_send` with `carrier_early: true` delivers those bytes as accepted
-carrier early data.
+`peer_send` with `carrier_early: true` delivers those bytes as carrier early
+data that the carrier accepted. With `early_context: "plain_qmux"` the carrier
+also states that it bound that early data to a plain QMux resumption context
+(SPEC.md Section 6.1.2); without it the context is unknown.
 
 #### 5.1.1 Lanes
 
@@ -246,7 +245,7 @@ named as follows:
 
 | op | Fields | Meaning |
 |---|---|---|
-| `peer_send` | `pipe` or `carrier`, `records` (list of frame lists) and/or `hex`, or on a `records`-framed carrier `messages` (list of frame lists) and/or `messages_hex` (list of hex, one message each), optional `chunks` (list of byte counts), optional `carrier_early` | deliver bytes on the local endpoint's inbound pipe. When both `records` and `hex` are present, `hex` is the encoding of `records` (the validator checks this) and the runner sends `hex`. `chunks` splits delivery into reads of the given sizes. When `records` contain a placeholder (Section 6.1), `hex` is absent and the runner encodes the records itself after substitution. `invalid: true` marks bytes that are deliberately invalid beyond frame syntax (for example a malformed transport-parameter block); the validator then skips its decoding check. On a `records`-framed carrier each message is delivered whole, and the local endpoint's output is decoded one message per record |
+| `peer_send` | `pipe` or `carrier`, `records` (list of frame lists) and/or `hex`, or on a `records`-framed carrier `messages` (list of frame lists) and/or `messages_hex` (list of hex, one message each), optional `chunks` (list of byte counts), optional `carrier_early` and `early_context` (Section 5.1) | deliver bytes on the local endpoint's inbound pipe. When both `records` and `hex` are present, `hex` is the encoding of `records` (the validator checks this) and the runner sends `hex`. `chunks` splits delivery into reads of the given sizes. When `records` contain a placeholder (Section 6.1), `hex` is absent and the runner encodes the records itself after substitution. `invalid: true` marks bytes that are invalid beyond frame syntax (for example a malformed transport-parameter block); the validator then skips its decoding check. On a `records`-framed carrier each message is delivered whole, and the local endpoint's output is decoded one message per record |
 | `peer_datagram` | `pipe`, `hex` | deliver the frame region of a carrier datagram after routing it to the named pipe (EXTENSIONS.md Section 6.8). The bytes start with any PADDING prefix, then type 0x30. They bypass the record parser and pipe positions |
 
 
@@ -314,7 +313,7 @@ in `args.stream`. `expect` is the required result (Section 5.5).
 | `recv_datagram` | optional `stream` | `{"data": hex}` from the session queue, or `{"data": hex, "context": n}` from the stream's queue; `{"pending": true}` when the queue is empty |
 | `ping` | | `{"ok": true}`; sends a QX_PING request, or, while a request is outstanding, joins it and sends nothing (SPEC.md 4.5) |
 | `shutdown` | `code` | graceful close: the two-phase GOAWAY when it is in use (EXTENSIONS.md 3.3), then CONNECTION_CLOSE once no stream remains (SPEC.md 6.7) |
-| `close` | `code`, `reason` (hex), `app` (always `true`) | `{"ok": true}`; the application closes the session with an application error code (SPEC.md Section 10.1: an application never chooses a transport code, so there is no API, and no trace step, for a transport close; `app` stays for clarity and MUST be `true`) |
+| `close` | `code`, `reason` (hex), `app` (always `true`) | `{"ok": true}`; the application closes the session with an application error code (SPEC.md Section 10.1) |
 | `add_pipe` | `pipe`, `dir`, `fate_group`, optional `send_priority`, `receive_priority`, `send_standby`, `receive_standby`, `weight`, `probation` (ms) as in `set_pipe_status`; `receive_priority` and `receive_standby` go into the Hello as the initial request for the peer's outbound direction (MULTIPATH.md 5.1, 9) | `{"ok": true}`, or `{"pending": true}` when the endpoint may not join yet: it has max_pipes + H unretired attachments of its own (MULTIPATH.md 5.4 step 9) or is in the refusal backoff (MULTIPATH.md 5.7 step 1); it then joins with ID `pipe` once allowed. The runner attaches the carrier at the call either way |
 | `remove_pipe` | `pipe`, `graceful` (bool) | `{"ok": true}` |
 | `set_pipe_status` | `pipe`, and any of `send_priority`, `receive_priority` (integers 0 to 2^62 - 1, lower preferred), `send_standby`, `receive_standby` (bool), `weight` (integer); `send_priority` or `send_standby` set to `null` clears the local setting | `{"ok": true}`; `send_priority`, `send_standby` and `weight` apply to the local outbound direction (no frame; `null` clears the local setting: back to the peer's request, else the default); `receive_priority` and `receive_standby` change the request for the peer's outbound direction, which the endpoint sends at once as one PIPE_STATUS with the next sequence number, the current receive standby flag and receive priority, or, while the attachment is JOINING, on the attachment itself once it is ACTIVE, with the latest values (MULTIPATH.md 5.7 step 3, 9) |
@@ -378,8 +377,7 @@ pattern names PADDING.
 - `first`: the first frames ever written on the pipe match the patterns one
   to one, in order; later frames are ignored.
 
-After the comparison the frames are consumed, whether they matched a
-pattern or not.
+After the comparison every one of these frames is consumed.
 
 A pattern is a frame object (Section 6) in which:
 
@@ -402,8 +400,7 @@ matched: assembled by offset, they must cover exactly the range starting at
 bytes of any content), contiguously and without other bytes; in `contains` mode it stands at the position of the last STREAM frame
 it covers, so a pattern after it requires that frame to follow all of that
 data; `fin`, when present, states whether a FIN was seen at the end of the
-range. It is used where an implementation is free to split stream data into
-frames. A pattern `type` may also be `{"oneof": [names]}`, or `"*"` for any
+range. A pattern `type` may also be `{"oneof": [names]}`, or `"*"` for any
 frame. In `expect_state`, a pipe `state` may likewise be `{"oneof": [names]}`.
 
 ### 5.7 Events
@@ -477,10 +474,8 @@ integer field of a `peer_send` frame may be the object
 endpoint has written on lane l (default 0) of its outbound direction of that
 pipe so far, plus n (default 0).
 It is used only in PIPE_ACK positions. The runner writes the resolved value
-as a 4-byte variable-length integer (values below 2^30; RFC 9000 Section
-16 allows the longer encoding outside the Frame Type field, SPEC.md 4.1), so
-the record's length, and with it every position the peer reaches on that
-pipe afterwards, is fixed by the trace and counted like any other record
+as a 4-byte variable-length integer (values below 2^30, SPEC.md 4.1), so the
+record's length and every later position on that pipe are fixed by the trace
 (MULTIPATH.md 6.1).
 
 ---
@@ -492,8 +487,8 @@ pipe afterwards, is fixed by the trace and counted like any other record
    reports the step number.
 3. Never advance time except at `advance` steps.
 4. Flush before each expectation (Section 5.4).
-5. Treat a session error raised by the local endpoint as an event, not a
-   runner failure; only expectations decide.
+5. Record a session error raised by the local endpoint as an event;
+   expectations decide the result.
 6. After the last step, fail the trace if the local endpoint raised an error
    or closed the session and no `expect_close` step covered it.
 

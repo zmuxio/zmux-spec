@@ -121,7 +121,8 @@ def encode_tps(params):
 def decode_tp_value(num, raw):
     meta = R.tp_by_id(num)
     fmt = meta.get("format") if meta else None
-    if meta is None or meta["scope"] == "prohibited" or fmt in (None, "opaque"):
+    # A retired ID is an unknown parameter (EXTENSIONS.md Section 6.2).
+    if meta is None or meta["scope"] in ("prohibited", "zmux-retired") or fmt in (None, "opaque"):
         return {"id": num, "raw": raw}
     name = meta["name"]
     if fmt == "varint":
@@ -201,14 +202,7 @@ def decode_tps(buf):
             raise DecodeError(TPE, f"duplicate transport parameter 0x{num:x}")
         seen.add(num)
         meta = R.tp_by_id(num)
-        if meta is not None and meta["name"] == "zmux_datagram_flows":
-            # The retired parameter of the earlier Datagram Data format: the
-            # family without datagrams (EXTENSIONS.md Section 6.2).
-            if raw:
-                raise DecodeError(TPE, "non-empty zmux_datagram_flows")
-            out.append({"id": "zmux_datagram_flows", "value": None})
-            continue
-        if meta is not None and meta["scope"] in ("prohibited", "zmux-retired"):
+        if meta is not None and meta["scope"] == "prohibited":
             raise DecodeError(TPE, f"unavailable transport parameter {meta['name']}")
         out.append(decode_tp_value(num, raw))
     validate_tps(out)
@@ -577,9 +571,6 @@ def decode_frame(buf, pos, end, enabled=None, limits=None):
         f["priority"] = v()
         if st not in R.PIPE_STATUS_VALUES:
             raise DecodeError(FE, "PIPE_STATUS invalid status")
-        if R.PIPE_STATUS_VALUES[st] == "held" and enabled is not None \
-                and "zmux_pipe_hold" not in enabled:
-            raise DecodeError(FE, "PIPE_STATUS held without zmux_pipe_hold")
         f["status"] = R.PIPE_STATUS_VALUES[st]
     elif name == "SESSION_EPOCH":
         _need(buf, pos, 1, end)

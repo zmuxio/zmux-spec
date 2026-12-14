@@ -155,10 +155,8 @@ terminated with ZMUX_REJECTED, was never processed by the application of the
 GOAWAY's sender and can be retried elsewhere.**
 
 ZMUX_REJECTED is the only stream termination that a zmux endpoint initiates
-on its own (SPEC.md Section 4.3): after GOAWAY as above, and when it rejects
-new peer streams under local resource pressure instead of withholding stream
-credit. An application may also decline a stream before reading any of its
-data.
+on its own (SPEC.md Section 4.3): after GOAWAY as above. An application may
+also decline a stream before reading any of its data.
 
 ### 3.5 Receiving
 
@@ -180,7 +178,7 @@ An endpoint B that receives GOAWAY:
    Section 7.2), is not new: below the watermark it continues, a pinned
    stream sending its opening frame as soon as credit allows; at or above the
    watermark it is handled by rule 3, and a pinned identifier there is never
-   sent.;
+   sent;
 3. MUST report every stream it opened (emitted or pinned) with an index at or
    above the watermark as not processed and retryable ("rejected") to its application at once, without waiting for A's
    RESET_STREAM and STOP_SENDING;
@@ -242,8 +240,6 @@ TLV {
   holds for every copy of the frame, including copies re-sent after
   reinjection (MULTIPATH.md Section 7.4).
 - The peer's sending part of a bidirectional stream has no preamble.
-- Because the preamble occupies the first bytes of the stream, application
-  data can never overtake it on the wire.
 
 ### 4.3 TLV types
 
@@ -264,7 +260,7 @@ TLV {
   PROTOCOL_VIOLATION.
 - **Application TLVs.** Types 0x1000 to 0x3fff (two-byte encodings) belong
   to applications, like the application error codes of Section 7: zmux
-  never allocates them, never interprets them and gives them no semantics.
+  neither allocates nor interprets them.
   The GREASE values inside the range (0x1f x N + 0x21) stay GREASE and are
   never delivered. An application TLV costs its type (2 bytes), its length
   and its value; all TLVs together stay within the receiver's Maximum
@@ -383,8 +379,7 @@ priorities are local and need no frame.
 - In a multipath session the latest update per stream is re-sent when its
   pipe fails (MULTIPATH.md Section 7.4).
 
-No dependency trees, stream groups or weights exist (RFC 9113 Appendix B;
-CVE-2019-9513).
+There are no dependency trees, stream groups or weights.
 
 ---
 
@@ -406,19 +401,9 @@ With a plain QMux peer (SPEC.md Section 13), an endpoint MUST treat the
 Datagram Data as opaque application bytes. Sections 6.3 to 6.5 and 6.8 to 6.10
 apply only between zmux endpoints.
 
-The `zmux_datagram_flows` parameter (0x0af391ed) is retired. Endpoints
-MUST NOT send it. It identified an earlier Datagram Data format, which
-this one replaces. A non-empty value, or a second instance, is a
-TRANSPORT_PARAMETER_ERROR.
-
-A peer whose validated block carries zmux evidence but no
-`zmux_datagram_family` is of the same family (SPEC.md Section 5.5): it
-either sent an empty `zmux_datagram_flows` or used no datagrams at all.
-With such a peer datagrams are not in use: the receiver MUST NOT send
-DATAGRAM frames to it, MUST NOT use the Datagram Data format of Section
-6.3 or carrier datagram channels with it, and MUST discard any DATAGRAM it
-receives from it without interpreting the Datagram Data. The session is
-otherwise unaffected.
+The parameter ID 0x0af391ed, once `zmux_datagram_flows` (an earlier
+Datagram Data format), is retired and MUST NOT be reused or sent. A receiver
+treats it as an unknown parameter (SPEC.md Section 5.2) and ignores it.
 
 ### 6.3 Datagram Data
 
@@ -452,9 +437,8 @@ For Flow > 0:
   initiated stream or a peer-initiated stream at or beyond its advertised
   limit as PROTOCOL_VIOLATION.
 - For a peer-initiated stream within the limit that has yet to open, the
-  receiver MAY hold the datagram pending the opening frame for at most one
-  smoothed RTT. It MUST discard the datagram if it cannot hold it or its
-  holding period expires. Holding and release follow Sections 6.5 and 6.9.
+  receiver MAY briefly hold the datagram pending the opening frame. It MUST
+  discard the datagram if it cannot hold it or its holding period expires. Holding and release follow Sections 6.5 and 6.9.
 - The receiver MUST discard a datagram for a stream whose two parts are
   terminal, that the application has released or whose state was discarded.
 - A DATAGRAM MUST NOT open a stream.
@@ -466,7 +450,9 @@ MULTIPATH.md Section 11 rule S7.
 
 A receiver MUST deliver Flow 0 datagrams to the session and Flow > 0
 datagrams only to the associated stream. It MUST bound the total bytes of
-unread and held datagrams and MAY discard datagrams when there is insufficient
+unread and held datagrams, including those pending rate checks, and
+bound entry storage even for zero-length payloads. It MAY discard
+datagrams when there is insufficient
 space. Datagram delivery has no ordering guarantee. Datagram discards are
 neutral under the no-effect accounting (SPEC.md Section 9.4).
 
@@ -498,26 +484,30 @@ Sequence occupies 1, 2, 4 or 8 bytes at the boundaries 64, 2^14 and
 
 Datagram semantics apply per session. A relay forwarding a datagram between
 sessions sends it as a new datagram in the destination session. A nested
-session (Section 10) uses its own sequence space regardless of the sequences
-of the outer session.
+session (Section 10) uses its own sequence space.
 
 ### 6.8 Datagrams on a carrier's datagram channel
 
-Some carriers have an unreliable datagram service of their own besides the
-reliable stream that is the pipe: QUIC DATAGRAM frames (RFC 9221) on the
-connection a QUIC stream pipe belongs to, HTTP Datagrams (RFC 9297) of the
-HTTP/3 request stream that is the pipe, and the datagrams of the
-WebTransport session a WebTransport stream pipe belongs to. A DATAGRAM frame
-can be sent in a carrier datagram.
+A QUIC stream pipe can use QUIC DATAGRAM frames on its connection
+(RFC 9221). A WebTransport stream pipe can use the datagrams of its
+session. The outer HTTP Datagram's Quarter Stream ID identifies the
+WebTransport CONNECT request (RFC 9297 Section 2.1).
+
+An ordinary HTTP/3 request pipe, including a bidirectional POST without
+a `Content-Length` field, has no datagram channel. An endpoint MUST carry
+any DATAGRAM frame sent on that pipe in a zmux record. The reliable,
+ordered stream can block later datagrams while lost bytes are retransmitted.
+The request defines no HTTP Datagram semantics (RFC 9297 Section 2).
+The connection's `SETTINGS_H3_DATAGRAM` and QUIC transport parameters
+alone cannot establish them.
 
 `zmux_carrier_datagrams`, ID 0x3d274c5f, empty value: the sender accepts
 DATAGRAM frames on the datagram channels of its pipes. An endpoint sends it
 only when it has announced datagram support (`max_datagram_frame_size` >
 0, Section 6.1). The channel of a pipe is **in use** when both endpoints sent
-`zmux_datagram_family` and `zmux_carrier_datagrams`, and the pipe's
-carrier has the channel (negotiated by the
-carrier itself: QUIC `max_datagram_frame_size`, HTTP/3
-`SETTINGS_H3_DATAGRAM`, WebTransport datagram support).
+`zmux_family` and `zmux_carrier_datagrams`, and the pipe's
+carrier has negotiated the corresponding service (QUIC
+`max_datagram_frame_size` or WebTransport datagram support).
 
 `zmux_carrier_datagram_padding`, ID 0x2071d4ee, empty value, declares support
 for the PADDING field below. It requires `zmux_carrier_datagrams` and a
@@ -540,9 +530,8 @@ Channel Datagram {
 
 - **Pipe Stream ID** is the carrier stream ID of the pipe, as the carrier
   numbers it (the QUIC stream ID, or the WebTransport stream's ID within its
-  QUIC connection), present on QUIC and WebTransport channels. On an HTTP/3
-  channel, the HTTP Datagram's Quarter Stream ID names the request stream
-  and the channel datagram starts at the next field.
+  QUIC connection). It is present on QUIC and WebTransport channels and
+  omitted only where the carrier already identifies the individual pipe.
 - **PADDING** is zero or more one-byte PADDING frames (`0x00`, SPEC.md
   Section 4.3), permitted only when channel padding is in use. When present,
   PADDING and the DATAGRAM frame together occupy at most 65535 bytes. This
@@ -595,10 +584,15 @@ independently of the deduplication outcome.
 - The receiver MUST occupy an eligible position only on successful
   admission to a delivery queue or to holding space pending a stream's
   opening frame. Admission and occupation MUST take effect together.
-- A duplicate MUST NOT refresh the holding deadline. When a held datagram
-  expires before it can be admitted to a delivery queue, the receiver MUST
-  clear its position if still in the window. It MUST also clear the
-  position if transfer from holding space to the delivery queue fails.
+  Waiting for a limiter alone does not occupy a position. A held entry
+  keeps its provisional occupation while waiting. Before delivery-queue
+  admission recheck the window and any competing occupation, excluding
+  that entry's own hold. Discard a stale or superseded arrival.
+- A duplicate MUST NOT refresh the holding deadline. Any exit from
+  holding without successful delivery-queue admission, including expiry,
+  eviction or failed transfer, MUST clear that Sequence's position if
+  still in the window. A successful transfer preserves occupation.
+  Neither exit rolls back H or clears a newer Sequence using the slot.
 - A position committed to a delivery queue MUST remain occupied until it
   leaves the window, including after application delivery.
 
@@ -613,7 +607,7 @@ datagrams under Section 6.3. It MAY return the report on any reverse pipe
 that can carry the frame (MULTIPATH.md Section 11 rule S1). Without a
 qualifying return pipe it MAY wait within its reporting-state bounds or
 discard the report. The frame is available only when both endpoints sent
-`zmux_datagram_family` (Section 6.2), from the endpoint that advertised
+`zmux_family` (SPEC.md Section 5.5), from the endpoint that advertised
 a positive `max_datagram_frame_size` for the reported direction. SPEC.md Section 4.1 defines
 the handling of frames outside their availability conditions.
 
@@ -693,7 +687,7 @@ QUIC library limits error codes to 32 bits.
 | NO_ERROR | 0x0 | no error; for STOP_SENDING, "no more data wanted" |
 | ZMUX_CANCELLED | 0x5a4d0001 | the endpoint abandoned the stream or operation; data may or may not have been processed |
 | ZMUX_REJECTED | 0x5a4d0002 | the stream was not processed (Section 7.2) |
-| ZMUX_CARRIER_FAILED | 0x5a4d0003 | the stream carried something that failed: it was a pipe of a nested session that the nested session failed or aborted, or one hop of a relayed stream whose other side was lost (Section 10); data already delivered stands, the rest is lost, and the stream is not safe to retry blindly |
+| ZMUX_CARRIER_FAILED | 0x5a4d0003 | the stream carried something that failed: it was a pipe of a nested session that the nested session failed or aborted, or one hop of a relayed stream whose other side's session ended without an application close code (Section 10.3); data already delivered stands, the rest is lost, and the stream is not safe to retry blindly |
 | ZMUX_PACKET_ERROR | 0x5a4d0004 | the bytes of a packet stream were malformed: a capsule above the receiver's bound, or the stream ended inside a capsule (Section 12) |
 
 ### 7.2 REJECTED
@@ -709,10 +703,8 @@ offered, but its data was not read.
 - Only the endpoint that did not open the stream may send ZMUX_REJECTED.
 - It is sent with RESET_STREAM on its sending part (bidirectional streams)
   and STOP_SENDING on its receiving part.
-- It is used after GOAWAY (Section 3.4), by an endpoint under local
-  resource pressure for new peer streams, which are rejected without being
-  offered to the application, and when an application declines a stream
-  before reading any of its data.
+- It is used after GOAWAY (Section 3.4) and when an application declines a
+  stream before reading any of its data.
 - A stream opener that receives ZMUX_REJECTED reports a retryable error.
 
 ### 7.3 Proxy open-failure codes
@@ -747,8 +739,7 @@ action that carries no explicit code, it uses the codes below:
 
 - ZMUX_CANCELLED with RESET_STREAM (or RESET_STREAM_AT covering the
   preamble) when the application drops or closes a sending part without an
-  explicit finish, including garbage collection of an unfinished handle. Only
-  an explicit finish (FIN) is a clean end; a reset is never complete
+  explicit finish, including garbage collection of an unfinished handle
   (SPEC.md Section 7.5);
 - ZMUX_CANCELLED in CONNECTION_CLOSE when the application leaves a session's
   scope through an exception where the language reports it, so that the peer can tell it from a normal close;
@@ -756,8 +747,9 @@ action that carries no explicit code, it uses the codes below:
   part before reading its end;
 - ZMUX_REJECTED as Section 7.2 describes;
 - ZMUX_CARRIER_FAILED when a stream used as a carrier is aborted (Section
-  10.2) and when a relay loses the other side of a spliced stream (Section
-  10.3).
+  10.2) and when the other side of a spliced stream ends without an
+  application close code (Section 10.3; with one, the relay passes that
+  code on).
 
 ---
 
@@ -869,10 +861,28 @@ A relay that forwards a carrier stream opens the next hop's stream with
 PIPE_CARRIER as well, so that the last hop can tell
 it apart. A relay forwards data from one hop to the next only while the
 next hop has credit. It forwards a plain reset or a STOP_SENDING with its
-code to the other side at once, and on the loss of one side's session
-resets and stops the other side's stream with ZMUX_CARRIER_FAILED at once;
-on a stream opened with a preamble that reset is RESET_STREAM_AT with a
-Reliable Size covering the downstream preamble (Section 4.5). A reset with
+code to the other side at once, and when one side's session ends it resets
+and stops the other side's stream at once with the code the table below
+gives; on a stream opened with a preamble that reset is RESET_STREAM_AT
+with a Reliable Size covering the downstream preamble (Section 4.5),
+whatever the code.
+
+| How one side's session ended | Code of the other side's reset and stop |
+|---|---|
+| CONNECTION_CLOSE of type 0x1d (application close) with code c ≠ 0, sent by the relay or received from that side's peer | c |
+| CONNECTION_CLOSE of type 0x1d with code 0 | ZMUX_CARRIER_FAILED |
+| CONNECTION_CLOSE of type 0x1c (transport error), sent or received | ZMUX_CARRIER_FAILED |
+| idle timeout, liveness failure, loss of every pipe, failed resume, or any other end without CONNECTION_CLOSE | ZMUX_CARRIER_FAILED |
+
+An application close code thus reaches the far end of the relayed stream
+unchanged (an application that drains its sessions with its own code lets
+the far end tell a drain from a failure), and only an end without one
+reports ZMUX_CARRIER_FAILED. Application close codes and
+stream error codes share one space (SPEC.md Section 10.1), so c needs no
+translation; an application that relays must not give its close codes a
+meaning on sessions that conflicts with the meaning on streams. Whatever
+the code, the far end treats the reset as the failure of the stream (for a
+carrier stream, of the pipe, Section 10.2). A reset with
 Reliable Size s SHOULD be forwarded reliably: the relay forwards the bytes
 below s, as the next hop's credit allows, then resets the downstream stream
 with RESET_STREAM_AT, the same code and a Reliable Size covering the

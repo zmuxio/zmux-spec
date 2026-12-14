@@ -282,28 +282,42 @@ def core_handshake():
     t.frames(0, SDATA(0, LOCAL_FIRST_PRE + b"hello", fin=True))
     out.append(t)
 
-    for name, extra, why in [
-            # The retired parameter came with an earlier datagram encoding.
-            ("retired_datagram_parameter", {"zmux_datagram_flows": None},
-             "A peer with the retired datagram parameter is accepted without datagrams"),
-            # An earlier endpoint with datagrams disabled sent neither parameter.
-            ("missing_datagram_family", {},
-             "A zmux peer without the family parameter is accepted without datagrams")]:
-        for role in ("initiator", "responder"):
-            # The peer is of the family, and neither end uses datagrams.
-            extra_tp = peer_ack(**extra, max_datagram_frame_size=1200, zmux_carrier_datagrams=None)
-            del extra_tp["zmux_datagram_family"]
-            t = Trace(f"core.handshake.{name}_{role}", why,
-                      [family, "EXTENSIONS.md#6.2"], local_role=role,
-                      overrides={"tp": {"max_datagram_frame_size": 1200, "zmux_carrier_datagrams": None}})
-            t.up(0, via="bootstrap")
-            local_tp_first(t)
-            t.send(0, [TP(tp_list(extra_tp)), PIPE_ACK((0, 0, 0))])
-            t.event("established", features=ACK_FEATURES)
-            t.send(0, [DATAGRAM(b"\x00hi!")])
-            t.event("datagram_dropped", count=1)
-            t.is_open()
-            out.append(t)
+    for role in ("initiator", "responder"):
+        # The retired 0x0af391ed (once zmux_datagram_flows) is an unknown
+        # parameter: a same-family peer sending it keeps datagrams in use.
+        params = tp_list(peer_ack(max_datagram_frame_size=1200, zmux_carrier_datagrams=None))
+        params.append({"id": 0x0AF391ED, "raw": b"x"})
+        t = Trace(f"core.handshake.retired_datagram_parameter_{role}",
+                  "The retired datagram parameter is ignored as an unknown parameter",
+                  [family, "SPEC.md#5.2", "EXTENSIONS.md#6.2"], local_role=role,
+                  overrides={"tp": {"max_datagram_frame_size": 1200, "zmux_carrier_datagrams": None}})
+        t.up(0, via="bootstrap")
+        local_tp_first(t)
+        t.send(0, [TP(params), PIPE_ACK((0, 0, 0))])
+        t.event("established", features=ACK_FEATURES)
+        t.send(0, [ZDATAGRAM(0, b"hi!")])
+        t.api("recv_datagram", expect={"data": b"hi!"})
+        t.is_open()
+        out.append(t)
+
+    for role in ("initiator", "responder"):
+        # Only zmux_family identifies the family: a block with other zmux
+        # parameters but without it is a plain QMux peer, and its Datagram
+        # Data is opaque.
+        extra_tp = peer_ack(max_datagram_frame_size=1200, zmux_carrier_datagrams=None)
+        del extra_tp["zmux_family"]
+        t = Trace(f"core.handshake.missing_family_{role}",
+                  "A peer without the family parameter is a plain QMux peer",
+                  [family, "EXTENSIONS.md#6.2"], local_role=role,
+                  overrides={"tp": {"max_datagram_frame_size": 1200, "zmux_carrier_datagrams": None}})
+        t.up(0, via="bootstrap")
+        local_tp_first(t)
+        t.send(0, [TP(tp_list(extra_tp))])
+        t.event("established", features=[])
+        t.send(0, [DATAGRAM(b"\x00hi!")])
+        t.api("recv_datagram", expect={"data": b"\x00hi!"})
+        t.is_open()
+        out.append(t)
 
     t = Trace("core.handshake.family_carrier_early_application",
               "Carrier early application data from a same-family peer is rejected",
@@ -312,6 +326,16 @@ def core_handshake():
     local_tp_first(t)
     t.send(0, [TP(tp_list(peer_ack())), STREAM(0, EMPTY_PRE + b"early", fin=True)],
            carrier_early=True)
+    t.closed("PROTOCOL_VIOLATION")
+    out.append(t)
+
+    t = Trace("core.handshake.family_early_in_plain_context",
+              "A same-family peer's early application data is rejected even when the carrier "
+              "bound it to a plain QMux resumption context", [E6, family])
+    t.up(0, via="bootstrap")
+    local_tp_first(t)
+    t.send(0, [TP(tp_list(peer_ack())), STREAM(0, EMPTY_PRE + b"early", fin=True)],
+           carrier_early="plain_qmux")
     t.closed("PROTOCOL_VIOLATION")
     out.append(t)
 
@@ -332,7 +356,42 @@ def core_handshake():
               [E6, "SPEC.md#13.2"], local_role="responder")
     t.up(0, via="bootstrap")
     local_tp_first(t)
+    t.send(0, [TP(tp_list(peer_plain())), STREAM(0, b"plain", fin=True)],
+           carrier_early="plain_qmux")
+    t.api("accept_bidi", bind="s", expect={"stream": 0})
+    t.api("read", stream="s", max=10, expect={"data": b"plain", "fin": True})
+    out.append(t)
+
+    t = Trace("compat.qmux.early_data_without_context",
+              "Early STREAM data that the carrier did not bind to a plain QMux resumption "
+              "context is rejected", [E6, "SPEC.md#13.2"], local_role="responder")
+    t.up(0, via="bootstrap")
+    local_tp_first(t)
     t.send(0, [TP(tp_list(peer_plain())), STREAM(0, b"plain", fin=True)], carrier_early=True)
+    t.closed("PROTOCOL_VIOLATION")
+    out.append(t)
+
+    for name, frame in [("reset_stream", RESET(0, 7, 0)), ("stop_sending", STOP(0, 7)),
+                        ("datagram", DATAGRAM(b"x"))]:
+        t = Trace(f"compat.qmux.early_{name}_rejected",
+                  "Plain QMux early data carries STREAM frames only; any other application "
+                  "frame in it is rejected", [E6, "SPEC.md#13.2"], local_role="responder")
+        t.up(0, via="bootstrap")
+        local_tp_first(t)
+        t.send(0, [TP(tp_list(peer_plain())), STREAM(0, b"plain"), frame],
+               carrier_early="plain_qmux")
+        t.closed("PROTOCOL_VIOLATION")
+        out.append(t)
+
+    t = Trace("compat.qmux.rejected_early_data_resent",
+              "After the carrier rejects a plain QMux client's 0-RTT, the client's first record "
+              "and stream data arrive again after the handshake and are processed as usual",
+              [E6, "SPEC.md#13.2"], local_role="responder")
+    t.up(0, "bidi", via="bootstrap", handshake="pending")
+    t.handshake_done(pipe=0, early_data="rejected")
+    t.expect_local_tp()
+    t.send(0, [TP(tp_list(peer_plain())), STREAM(0, b"plain", fin=True)])
+    t.event("established", features=[])
     t.api("accept_bidi", bind="s", expect={"stream": 0})
     t.api("read", stream="s", max=10, expect={"data": b"plain", "fin": True})
     out.append(t)
@@ -2845,6 +2904,19 @@ def multipath():
     t.closed("FRAME_ENCODING_ERROR")
     out.append(t)
 
+    t = Trace("multipath.negotiation.no_secret_source_seal",
+              "On a first pipe over the secure carrier, both sending zmux_multipath without a "
+              "common secret source closes the session instead of continuing without multipath",
+              ["MULTIPATH.md#10.1", "secure-carrier/SPEC.md#5"], profile=P)
+    t.up(0, "bidi", via="bootstrap", handshake="seal")
+    t.expect_local_tp()
+    t.send(0, [TP(tp_list(peer_mp(zmux_multipath={"flags": 0, "nonce": D.PEER_NONCE,
+                                                  "locator": D.PEER_LOCATOR})))])
+    t.handshake_done(pipe=0)
+    t.no_event("established")
+    t.closed("TRANSPORT_PARAMETER_ERROR")
+    out.append(t)
+
     t = Trace("multipath.negotiation.secret_flags_differ",
               "Secret Flags that are both non-zero and differ close the session: no source is "
               "taken out of the secret by clearing a flag", ["MULTIPATH.md#10.1"], profile=P)
@@ -3223,6 +3295,28 @@ def multipath():
     t.send(0, [STREAM(0, EMPTY_PRE + b"abcd")])
     t.api("accept_bidi", bind="s", expect={"stream": 0})
     t.api("read", stream="s", max=20, expect={"data": b"abcdefgh", "fin": True})
+    out.append(t)
+
+    window = 4096
+    t = Trace("multipath.spread.sparse_full_window",
+              "One-byte STREAMs fill every other position up to the advertised limit before gap fill",
+              ["SPEC.md#7.3", "SPEC.md#9.4.1", "SPEC.md#9.8"], profile=P,
+              overrides={"tp": {"initial_max_stream_data_bidi_remote": window,
+                                "initial_max_stream_data_bidi_local": window,
+                                "initial_max_stream_data_uni": window}})
+    mp_handshake(t)
+    join_up(t, "c2", 2)
+    data = EMPTY_PRE + bytes(i % 251 for i in range(window - 1))
+    for start in range(1, window, 512):
+        t.send(2, [STREAM(0, data[i:i+1], off=i, fin=i+1 == window)
+                   for i in range(start, start + 512, 2)])
+    t.is_open()
+    t.api("accept_bidi", expect={"pending": True})
+    for start in range(0, window, 512):
+        t.send(0, [STREAM(0, data[i:i+1], off=i) for i in range(start, start + 512, 2)])
+    t.api("accept_bidi", bind="s", expect={"stream": 0})
+    t.api("read", stream="s", max=window, expect={"data": data[1:], "fin": True})
+    t.is_open()
     out.append(t)
 
     t = Trace("multipath.spread.duplicates_are_harmless",
@@ -5821,7 +5915,7 @@ def datagram_checkpoints(index):
     e4 = [prefix + i for i in ("expiry_is_local", "no_reinjection")]
     e5 = [i for i in ids if i.startswith(prefix + "ack_")]
     e1 = [i for i in ids if
-          i.startswith(("compat.qmux.datagram_", "core.handshake.missing_datagram_family_",
+          i.startswith(("compat.qmux.datagram_", "core.handshake.missing_family_",
                         "core.handshake.retired_datagram_parameter_"))
           or (i.startswith(prefix) and i not in e2 + e3 + e4 + e5)
           or i in ("core.handshake.application_waits_for_family",

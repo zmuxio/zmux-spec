@@ -214,6 +214,6 @@ def registry_json():
         "limits": R.LIMITS,
         "allocation": {
             "method": "v = 2^14 + (SHA-256('zmux <kind> <name>[#i]')[0:8] as big-endian) mod (2^30 - 2^14)",
-            "suffix": {f"{k[0]}:{k[1]}": v for k, v in R.ALLOCATION_SUFFIX.items()},
+            "applies_to": "new values only; assigned values are recorded as they are",
         },
     }
