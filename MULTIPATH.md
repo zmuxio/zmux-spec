@@ -681,10 +681,17 @@ reject policy stalls (secure-carrier/SPEC.md Section 9), until it is attached,
 starts a session, or is closed. When the bound is full, the acceptor closes
 its oldest stalled carrier to make room for a new one, and closes the new
 carrier when none is stalled; stalled carriers take at most half of the
-bound, and a carrier to be stalled beyond that is closed instead. It closes a carrier that has not delivered
-its first record or Hello within a first-record timeout after the carrier is
-established, or that has not reached Confirmed by the join deadline (Section
-5.7), and closes a Hello longer than its limit before buffering it.
+bound, and a carrier to be stalled beyond that is closed instead.
+
+The acceptor closes a carrier that has not delivered its first record or
+Hello by the first-record deadline or has not reached Confirmed by the join
+deadline (Section 5.7). It closes a Hello longer than its limit before
+buffering it. The first-record timeout starts after the outer handshake and
+any admission, or at pairing for a split carrier (SPEC.md Section 6.1.1).
+It covers ordinary inbound transforms and classification of a secure
+carrier. A Join or lane keeps this deadline. Once the carrier is identified
+as Establish, the secure handshake deadline applies, measured from carrier
+arrival. Successful Commit starts a fresh first-record timeout.
 
 The per-session bound counts only Unconfirmed carriers (Section 5.4 step 7); a
 carrier joining in Bound Mode is confirmed by its verification and never holds

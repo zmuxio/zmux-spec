@@ -499,7 +499,12 @@ parameter record fits there. Carrier first bytes in message 2 begin with the ser
 session parameter record (`SPEC.md` Section 5.1), and the client hands them to zmux once
 message 2 verifies (Section 5 rule 3). When message 2 carries none, the server sends its
 session parameter record after the handshake, as the first record of the carrier. A
-client MUST accept the server's parameters on either path.
+client MUST accept the server's parameters on either path. The record in message 2 MAY
+depend on what message 1 proved (the Handle, the Profile and the record mode), on local
+configuration and on local randomness, and on nothing the client sent beyond that, its
+message 1 application data included (`SPEC.md` Section 6.1 rule 4); it binds the session
+as any parameters sent do. An implementation selects it through its listener's offer
+configuration.
 
 Message 2 of XXhfs does not authenticate the client, so carrier first bytes are not
 known there. A sender MUST NOT place a type in a message that does not know it, odd or

@@ -261,7 +261,7 @@ of its lanes, ends the session (SPEC 6.6).
 
 | State | Meaning | Timers |
 |---|---|---|
-| ESTABLISHING | a connection exists and is not yet established, possibly still in the carrier handshake (SPEC 6.1, carrier handshake completion); own parameters sent or due, peer's not yet processed; application frames wait except for plain QMux 0-RTT (SPEC 6.1.2) | handshake timeout |
+| ESTABLISHING | the carrier handshake or either part of the parameter exchange is still pending (SPEC 6.1). Application frames wait for the peer's parameters except for plain QMux 0-RTT (SPEC 5.1, 6.1.2) | handshake timeout |
 | ACTIVE | normal operation | idle timeout, keep-alive |
 | DRAINING | GOAWAY sent or received; no new streams; existing streams continue | idle timeout, keep-alive, GOAWAY fence |
 | SUSPENDED | resume in use and no serving outbound or no serving inbound pipe (MULTIPATH 8.5) | resume grace |
@@ -272,7 +272,8 @@ of its lanes, ends the session (SPEC 6.6).
 
 | From | Event | To | Actions |
 |---|---|---|---|
-| ESTABLISHING | peer parameters processed, valid | ACTIVE | fix roles, features, session secret |
+| ESTABLISHING | the complete local parameters record was written successfully and the peer's parameters were processed successfully, in either order, before the handshake deadline (SPEC 6.1) | ACTIVE | fix roles, features and any multipath session secret. Start idle and keep-alive timers (SPEC 6.4) and apply any pending GOAWAY transition |
+| ESTABLISHING | loss of a required bootstrap direction before establishment (SPEC 6.6) | CLOSED | report carrier failure (RESUME 4.1) |
 | ESTABLISHING | invalid parameters or first frame | CLOSING | CONNECTION_CLOSE(transport error) |
 | ESTABLISHING | handshake timeout | CLOSED | close carriers without frames |
 | ESTABLISHING | carrier handshake fails before completion (SPEC 6.1) | CLOSED | close carriers without frames; drop early bytes; report handshake failure |

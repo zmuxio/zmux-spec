@@ -724,8 +724,9 @@ Section 2.1) and even pipe identifiers (MULTIPATH.md Section 4.1).
    core treats both cases as pipe pair 0. On QUIC (and on HTTP/3 or
    WebTransport over it) pipe pair 0 is always one bidirectional stream.
 2. Each endpoint sends QX_TRANSPORT_PARAMETERS (Section 5.1).
-3. The session is **established** at an endpoint once it has sent its own
-   parameters and processed the peer's. Role negotiation, feature selection
+3. The session is **established** at an endpoint once its complete local
+   parameters record has been written successfully and it has successfully
+   processed the peer's parameters, in either order. Role negotiation, feature selection
    and, for multipath sessions, the session secret (MULTIPATH.md Section 10)
    are fixed at that moment.
 4. An endpoint MUST abandon establishment when it is not established within
@@ -857,11 +858,12 @@ is used in the same way:
    uplink as soon as it is writable.
 3. The responder's listener holds the first carrier of a pair, with at most
    one record of data, until the carrier with the same token and the opposite
-   direction arrives, and then starts the session on the two carriers. It
-   holds a bounded number of unpaired carriers, in total and per source, and
-   drops a carrier still alone after the handshake timeout. The first-record timeout of
-   MULTIPATH.md Section 5.6 starts once the pair is complete: the uplink must deliver its
-   first record within it.
+   direction arrives. The listener MUST reject both halves if their framing
+   differs (Section 3). Otherwise it starts the session on the two carriers.
+   It holds a bounded number of unpaired carriers, in total and per source, and
+   drops a carrier still alone after the handshake timeout. The uplink
+   MUST deliver its first record within the first-record timeout of
+   MULTIPATH.md Section 5.6.
    A token is used for exactly one pair; a third carrier with the same token
    is closed.
 4. The responder then writes its QX_TRANSPORT_PARAMETERS on the downlink.
@@ -1739,7 +1741,8 @@ Extension points are exercised so that they do not ossify [RFC9170]:
 | received datagrams not yet read | queue limits in datagrams and a session-wide byte limit, covering all destinations including unopened streams and entries awaiting rate limits; excess datagrams are dropped (EXTENSIONS.md Section 6.5) |
 | pipes | at most max_pipes + H unretired attachments joined by the peer (MULTIPATH.md Section 5.4 step 9, Section 8.4), which bounds PIPE_ACK snapshots (split across frames when needed), and the replay window for IDs without attachment state (MULTIPATH.md Section 4.3) |
 | early bytes before carrier handshake completion | the carrier's early-data limit and the handshake timeout (Section 6.1) |
-| unauthenticated carriers (pending joins, unpaired split-bootstrap carriers) | per-listener, per-session and per-source counts and the first-record timeout (MULTIPATH.md Section 5.6, Section 6.1.1) |
+| pending joins | per-listener, per-session and per-source counts, first-record timeout and join deadline (MULTIPATH.md Sections 5.6 and 5.7) |
+| unpaired split-bootstrap carriers | per-listener and per-source counts and the handshake timeout (Section 6.1.1) |
 | retained data for reinjection | the peer's flow-control limits and a local retransmit budget |
 | suspended sessions | count and total buffered bytes, retained and received (RESUME.md Section 9) |
 | records processed per second | no protocol bound; a local read-rate limit never closes the session or charges the budget of Section 9.4 |
