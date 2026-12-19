@@ -1150,29 +1150,69 @@ across all pipes. The sender MUST start at 1, increase the sequence without
 reuse or wrap, and leave at least one second between commitments of
 consecutive batches in that direction.
 
-**Samples.** Pipe ID identifies the report sender's outbound pipe. The
-sender MUST use intervals from its Send-direction ACK delivery observations.
+**Samples.** Pipe ID identifies the report sender's outbound pipe. An
+entry reports a span of the pipe's delivery windows that no earlier
+entry covered.
 Interval is the positive duration in microseconds, at most 1,000,000.
 Report Delay is the elapsed time in microseconds from the end of that
-interval to commitment of the containing record. The sender MUST measure
-both durations using the monotonic clock of Section 6.2. Delivered is the
-increase in the pipe's cumulative acknowledged position in zmux bytes
-over the interval (Section 2.5). Delay before commitment MUST leave the
-interval and its counts unchanged.
+interval to commitment of the containing record, measured with the
+monotonic clock of Section 6.2. Delivered is the increase in the pipe's
+cumulative acknowledged position in zmux bytes over the interval
+(Section 2.5). Delay before commitment MUST leave the interval and its
+counts unchanged.
 
-Consecutive source intervals without an observation gap share a boundary.
-The sender MAY merge adjacent intervals that include backlogged evidence
-within the interval bound. The
-merged entry adds the durations and Delivered counts and takes the weakest
-Load. It includes summed loss only when both intervals have compatible
-pairs from the same source and physical carrier counter generation. The
-sender MUST omit any interval with both zero Delivered and ApplicationLimited
-load.
+**Delivery windows.** A window opens at one advance of the pipe's
+cumulative acknowledged position and closes at a later advance. Its
+Delivered is the increase of the position between the two. Each advance
+is timed at the peer's receipt of the bytes it acknowledges: its arrival
+less the entry's ACK Delay, at most the peer's `zmux_max_ack_delay`, on
+the sender's clock. When the PIPE_ACK frames of both advances carry ACK
+Time, the sender SHOULD time the window on the peer's clock instead, as
+the difference of ACK Time less ACK Delay, which leaves out the return
+trip of the acknowledgements. Let F be the smaller of the peer's
+`zmux_max_ack_delay` and 500 ms. Round trips of a pipe follow one
+another, and each ends at the first advance past a byte sent after it
+began. A window closes at the first advance by which a whole round trip
+lies within it and the window has lasted at least F: a window opened at
+the end of a round trip waits for the next one to end, and one opened
+within a round trip waits for the following one.
+When a round trip outlasts the bound, the window instead closes at the
+first advance by which it has lasted 1 s less F. The closing
+advance opens the next window, so consecutive windows share a boundary.
+The sender MUST NOT report a window longer than 1 s or one that spans a
+gap: it discards the open window when the pipe sends again after it had
+no unacknowledged ack-eliciting bytes, when the window would exceed 1 s,
+and when the attachments of the session change or the pipe's send
+direction stalls. It opens no window while the pipe is not ACTIVE, and
+the advance that ends a stall closes no window. A session with a single
+pipe has no stall state: a pause of its carrier, such as the carrier's
+own loss recovery, stays within the window and lowers its rate. A
+shorter span of advances is no delivery evidence.
+The rate of an entry is Delivered divided by Interval; the sender does
+not smooth it.
+
+The sender evaluates the Load of a window once, over the whole window.
+An entry merges every window that continues it within the interval
+bound. The merged entry adds the durations and Delivered counts and takes
+the weakest Load. It includes summed loss only when both windows have
+compatible pairs from the same source and physical carrier counter
+generation. A window that would take the entry past 1 s, or that does
+not continue it, completes the entry and starts the next. A batch carries
+the pipe's completed entry when there is one, else its open entry. Batches
+are at least one second apart and carry one entry per pipe, so entries
+are samples rather than a complete account: an entry completed while an
+earlier completed one is still unreported replaces it, loss counts
+included. The sender MUST omit any interval with both zero Delivered and
+ApplicationLimited load.
 
 Load values in increasing order for merging are 0 Unknown, 1
 ApplicationLimited, 2 CreditLimited, 3 LocallyLimited and 4 Backlogged.
 Backlogged requires pending zmux data throughout the interval without
-blocking by peer credit, local shaping or other local limits. The receiver
+blocking by peer credit, local shaping or other local limits. A pipe is
+blocked by peer credit while buffered data that may go on it waits for
+connection or stream credit; data of a stream bound to one pipe blocks that
+pipe alone. The limit on the number of streams is not such a block, except
+while buffered data waits for a stream identifier. The receiver
 MUST use Load as reported and treat unrecognized values as Unknown.
 
 Flags bit 0 indicates the presence of both loss counts. All other bits
