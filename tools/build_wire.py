@@ -438,6 +438,9 @@ def corpus():
     ok("tp-retired-pipe-hold-ignored", TP([{"id": 0x023F6BBD, "raw": b"x"}]),
        note="0x023f6bbd was zmux_pipe_hold, retired: an unknown parameter, ignored whatever "
             "its value")
+    ok("tp-retired-peer-quality-ignored", TP([{"id": 0x0E078660, "raw": b"x"}]),
+       note="0x0e078660 announced another PIPE_QUALITY entry layout, retired: an unknown "
+            "parameter, ignored whatever its value")
     ok("tp-multipath-locator-255",
        TP([{"id": "zmux_family", "value": None},
                {"id": "zmux_multipath", "value": {"flags": 4, "nonce": bytes(16), "locator": b"L" * 255}},
@@ -464,43 +467,57 @@ def corpus():
        note="lanes of pipe 0 in increasing order before pipe 2; a snapshot may omit a lane "
             "(here lane 2) whose position has not changed")
     quality_gates = {"zmux_peer_quality", "zmux_multipath"}
-    one = dict(pipe=3, interval_us=250000, report_delay_us=50000, delivered=30000,
-               load=4, flags=1, sent=100, lost=0)
-    two = dict(pipe=5, interval_us=125000, report_delay_us=75000, delivered=1200,
-               load=2, flags=0)
-    three = dict(pipe=7, interval_us=1000000, report_delay_us=125000, delivered=0,
-                 load=9, flags=0)
-    pq_one = PIPE_QUALITY(1, one)
-    pq_batch = PIPE_QUALITY(1, one, two, three)
+    one = dict(pipe=3, interval_us=250000, report_delay_us=50000, delivered=30000, load=4)
+    two = dict(pipe=5, interval_us=125000, report_delay_us=75000, delivered=1200, load=2)
+    three = dict(pipe=7, interval_us=1000000, report_delay_us=125000, delivered=0, load=9)
+    loss = dict(pipe=3, interval_us=1000000, delay_us=20000, sent=100, lost=0)
+    pq_one = PIPE_QUALITY(1, one, losses=[loss])
+    pq_batch = PIPE_QUALITY(1, one, two, three, losses=[loss])
+    pq_long = PIPE_QUALITY(1, dict(one, interval_us=7333000))
     ok("pq-tp", TP([dict(id="zmux_peer_quality", value=None)]), gates=set(),
-       note="the parameter item is 8e07866000")
+       note="the parameter item is 9e5eeece00")
     ok("pq-one", pq_one, gates=quality_gates)
     ok("pq-batch", pq_batch, gates=quality_gates,
        note="the codec preserves Load 9, which the receiver projects as Unknown")
+    ok("pq-long-interval", pq_long, gates=quality_gates,
+       note="a window may outlast a second where the position advances rarely")
     okrec("pq-record", [PIPE_ACK((0, 100, 0)), pq_batch, PADDING()], gates=quality_gates)
     okrec("pq-record-timed", [PIPE_ACK((0, 100, 0), ack_time=1000000), pq_batch],
           gates=quality_gates | {"zmux_ack_time"})
-    okrec("pq-record-single-pipe", [PIPE_ACK((0, 100, 0)), PIPE_QUALITY(1, dict(one, pipe=0))],
+    okrec("pq-record-single-pipe", [PIPE_ACK((0, 100, 0)), PIPE_QUALITY(1, dict(one, pipe=0),
+                                                                             losses=[dict(loss, pipe=0)])],
           gates={"zmux_peer_quality", "zmux_pipe_ack"})
     okrec("pq-record-with-data", [STREAM(1, b"data", off=1200), pq_batch], gates=quality_gates,
           note="a data record carries the report without a PIPE_ACK")
     okrec("pq-record-before-ack", [pq_batch, PIPE_ACK((0, 100, 0))], gates=quality_gates)
-    ok("pq-invalid-entry", PIPE_QUALITY(1, dict(one, lost=101), two, three),
-       gates=quality_gates, note="Lost above Sent decodes; the session discards only that entry")
-    ok("pq-max-integers", PIPE_QUALITY((1 << 62) - 1, dict(one, report_delay_us=(1 << 62) - 1)),
+    ok("pq-delivery-only", PIPE_QUALITY(1, one), gates=quality_gates)
+    ok("pq-loss-only", PIPE_QUALITY(1, losses=[loss]), gates=quality_gates,
+       note="traffic too intermittent for a delivery window still reports its carrier's loss")
+    ok("pq-tables-of-different-pipes", PIPE_QUALITY(1, two, losses=[loss, dict(loss, pipe=7, lost=3)]),
+       gates=quality_gates, note="each table has its own Pipe ID order")
+    ok("pq-invalid-entry", PIPE_QUALITY(1, one, two, three, losses=[dict(loss, lost=101)]),
+       gates=quality_gates, note="Lost above Sent decodes; the session ignores only that loss entry")
+    ok("pq-loss-outside-delivery-interval",
+       PIPE_QUALITY(1, one, losses=[dict(loss, interval_us=7000000, delay_us=3000000, lost=20)]),
+       gates=quality_gates, note="the loss interval is independent of the delivery interval")
+    ok("pq-max-integers", PIPE_QUALITY((1 << 62) - 1, dict(one, report_delay_us=(1 << 62) - 1),
+                                       losses=[dict(loss, delay_us=(1 << 62) - 1)]),
        gates=quality_gates)
     quality_type = V(R.PIPE_QUALITY_TYPE)
     one_wire = F.encode_frame(pq_one)
     ok_non_minimal("pq-non-minimal-field", quality_type + V(1, 2) + one_wire[5:], pq_one,
                    note="only Frame Type requires shortest encoding", gates=quality_gates)
-    min_entry = dict(interval_us=1, report_delay_us=0, delivered=0, load=0, flags=0)
-    entries = [dict(min_entry, pipe=pipe) for pipe in range(1178)]
-    entries[0]["report_delay_us"] = 16384
-    at_cap = PIPE_QUALITY(1, *entries)
+    # One-byte fields but for the Pipe IDs from 64 on, and a loss table behind.
+    min_entry = dict(interval_us=1, report_delay_us=0, delivered=0, load=0)
+    spare = R.PIPE_QUALITY_MAX_SIZE - len(F.encode_frame(PIPE_QUALITY(1, *[dict(min_entry, pipe=0)] * 64, losses=[loss])))
+    entries = [dict(min_entry, pipe=pipe) for pipe in range(64 + spare // 6)]
+    for entry in entries[:spare % 6]:
+        entry["report_delay_us"] = 64
+    at_cap = PIPE_QUALITY(1, *entries, losses=[loss])
     assert len(F.encode_frame(at_cap)) == R.PIPE_QUALITY_MAX_SIZE
     ok("pq-max-size", at_cap, gates=quality_gates)
-    entries = [entries[0], dict(entries[1], report_delay_us=64), *entries[2:]]
-    over_cap = F.encode_frame(PIPE_QUALITY(1, *entries))
+    entries = [*entries[:-1], dict(entries[-1], report_delay_us=64)]
+    over_cap = F.encode_frame(PIPE_QUALITY(1, *entries, losses=[loss]))
     assert len(over_cap) == R.PIPE_QUALITY_MAX_SIZE + 1
     bad("pq-above-max-size", over_cap, "FRAME_ENCODING_ERROR", gates=quality_gates)
     ok("pipe-lane", PIPE_LANE(2, 1, EXAMPLE_LANE_KEY))
@@ -584,11 +601,13 @@ def corpus():
         ("duplicate-pipe", PIPE_QUALITY(1, one, one)),
         ("unordered", PIPE_QUALITY(1, two, one)),
         ("zero-interval", PIPE_QUALITY(1, dict(one, interval_us=0))),
-        ("interval-above-bound", PIPE_QUALITY(1, dict(one, interval_us=1000001))),
-        ("reserved-flags", PIPE_QUALITY(1, dict(one, flags=2))),
+        ("duplicate-loss-pipe", PIPE_QUALITY(1, one, losses=[loss, loss])),
+        ("unordered-losses", PIPE_QUALITY(1, one, losses=[dict(loss, pipe=5), loss])),
+        ("zero-loss-interval", PIPE_QUALITY(1, one, losses=[dict(loss, interval_us=0)])),
     ]:
         bad("pq-" + suffix, F.encode_frame(frame), FE, gates=quality_gates)
     bad("pq-truncated-loss", one_wire[:-1], FE, gates=quality_gates)
+    bad("pq-without-loss-count", F.encode_frame(PIPE_QUALITY(1, one))[:-1], FE, gates=quality_gates)
     bad("pq-non-minimal-type", V(R.PIPE_QUALITY_TYPE, 8) + one_wire[4:], PV, gates=quality_gates)
     bad("pq-gated-one-sided", one_wire, FE, gates={"zmux_multipath"})
     bad("pq-gated-pipe-ack-disabled", one_wire, FE, gates={"zmux_peer_quality"},

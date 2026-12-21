@@ -440,7 +440,7 @@ frame. In `expect_state`, a pipe `state` may likewise be `{"oneof": [names]}`.
 | GOAWAY | `max_bidi`, `max_uni`, `code` |
 | PRIORITY_UPDATE | `id`, `seq`, `urgency`, `incremental` |
 | PIPE_ACK | `ack_time` (microseconds, when ACK timing is in use), `entries`: list of `{pipe, lane, position, delay}` |
-| PIPE_QUALITY | `batch_sequence`, `entries`: list of `{pipe, interval_us, report_delay_us, delivered, load, flags}`, with `sent` and `lost` when flags bit 0 is set. Integers outside the exact JSON range are decimal strings |
+| PIPE_QUALITY | `batch_sequence`, `entries`: list of `{pipe, interval_us, report_delay_us, delivered, load}`, `losses`: list of `{pipe, interval_us, delay_us, sent, lost}`; either can be empty. Integers outside the exact JSON range are decimal strings |
 | PIPE_LANE | `lane_key` (16 bytes, hex), `pipe`, `lane` |
 | PIPE_PING | |
 | PIPE_ABANDON | `pipe`, `code` |

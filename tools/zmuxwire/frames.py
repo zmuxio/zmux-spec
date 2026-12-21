@@ -18,7 +18,8 @@ TPE = "TRANSPORT_PARAMETER_ERROR"
 
 STREAM_BASE = 0x08
 OFF_BIT, LEN_BIT, FIN_BIT = 0x04, 0x02, 0x01
-QUALITY_ENTRY_FIELDS = ("pipe", "interval_us", "report_delay_us", "delivered", "load", "flags")
+QUALITY_ENTRY_FIELDS = ("pipe", "interval_us", "report_delay_us", "delivered", "load")
+QUALITY_LOSS_FIELDS = ("pipe", "interval_us", "delay_us", "sent", "lost")
 
 
 # --------------------------------------------------------------------------
@@ -328,12 +329,12 @@ def encode_frame(f, type_width=None):
         for e in f["entries"]:
             out += _v(e["pipe"]) + _v(e["lane"]) + _v(e["position"]) + _v(e["delay"])
     elif t == "PIPE_QUALITY":
-        out += _v(int(f["batch_sequence"])) + _v(len(f["entries"]))
-        for entry in f["entries"]:
-            for field in QUALITY_ENTRY_FIELDS:
-                out += _v(int(entry[field]))
-            if int(entry["flags"]) & 1:
-                out += _v(int(entry["sent"])) + _v(int(entry["lost"]))
+        out += _v(int(f["batch_sequence"]))
+        for table, fields in (("entries", QUALITY_ENTRY_FIELDS), ("losses", QUALITY_LOSS_FIELDS)):
+            out += _v(len(f[table]))
+            for entry in f[table]:
+                for field in fields:
+                    out += _v(int(entry[field]))
     elif t == "PIPE_LANE":
         out += _lane_key(f["lane_key"]) + _v(f["pipe"]) + _v(f["lane"])
     elif t == "PIPE_PING":
@@ -541,20 +542,23 @@ def decode_frame(buf, pos, end, enabled=None, limits=None):
         f["entries"] = entries
     elif name == "PIPE_QUALITY":
         end = min(end, start + R.PIPE_QUALITY_MAX_SIZE)
-        f["batch_sequence"], count = v(), v()
-        if not f["batch_sequence"] or not count or count * len(QUALITY_ENTRY_FIELDS) > end - pos:
-            raise DecodeError(FE, "PIPE_QUALITY invalid sequence or entry count")
-        entries = []
-        for _ in range(count):
-            entry = {field: v() for field in QUALITY_ENTRY_FIELDS}
-            if entries and entry["pipe"] <= entries[-1]["pipe"]:
-                raise DecodeError(FE, "PIPE_QUALITY entries not in strictly increasing Pipe ID order")
-            if not 1 <= entry["interval_us"] <= 1_000_000 or entry["flags"] > 1:
-                raise DecodeError(FE, "PIPE_QUALITY invalid interval or flags")
-            if entry["flags"]:
-                entry["sent"], entry["lost"] = v(), v()
-            entries.append(entry)
-        f["entries"] = entries
+        f["batch_sequence"] = v()
+        if not f["batch_sequence"]:
+            raise DecodeError(FE, "PIPE_QUALITY invalid sequence")
+        for table, fields in (("entries", QUALITY_ENTRY_FIELDS), ("losses", QUALITY_LOSS_FIELDS)):
+            count = v()
+            if count * len(fields) > end - pos:
+                raise DecodeError(FE, "PIPE_QUALITY invalid entry count")
+            f[table] = []
+            for _ in range(count):
+                entry = {field: v() for field in fields}
+                if f[table] and entry["pipe"] <= f[table][-1]["pipe"]:
+                    raise DecodeError(FE, "PIPE_QUALITY entries not in strictly increasing Pipe ID order")
+                if entry["interval_us"] < 1:
+                    raise DecodeError(FE, "PIPE_QUALITY invalid interval")
+                f[table].append(entry)
+        if not f["entries"] and not f["losses"]:
+            raise DecodeError(FE, "PIPE_QUALITY without entries")
     elif name == "PIPE_LANE":
         n = R.LIMITS["lane_key_bytes"]
         _need(buf, pos, n, end)

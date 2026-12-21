@@ -192,8 +192,9 @@ Retired IDs remain reserved and MUST NOT be reassigned.
 | zmux_session_crypto | 0x026f24b5 | zmux, session_crypto | not allowed with zmux_multipath | with zmux_multipath | MULTIPATH.md#3.7 |
 | zmux_pipe_ack | 0x34b47621 | zmux, empty | not supported | always | MULTIPATH.md#3.5 |
 | zmux_ack_time | 0x3746be20 | zmux, empty | not supported | with zmux_pipe_ack or zmux_multipath | MULTIPATH.md#6.2 |
-| zmux_peer_quality | 0x0e078660 | zmux, empty | not supported | when peer-reported receive quality is enabled | MULTIPATH.md#6.7 |
+| zmux_peer_quality | 0x1e5eeece | zmux, empty | not supported | when peer-reported receive quality is enabled | MULTIPATH.md#6.7 |
 | zmux_pipe_hold | 0x023f6bbd | zmux, retired | - | never | MULTIPATH.md#9.1 |
+| zmux_peer_quality_window_loss | 0x0e078660 | zmux, retired | - | never | MULTIPATH.md#6.7 |
 | zmux_ack_threshold | 0x2762c7e5 | zmux, varint | 65536 | omitted (65536) | MULTIPATH.md#3 |
 | zmux_max_ack_delay | 0x17fa1ed6 | zmux, varint | 25 | omitted (25) | MULTIPATH.md#3 |
 | zmux_max_lanes | 0x27856ef0 | zmux, lanes | 1 lane (no lanes) | always: Max Lanes 258 (max_lanes) and a random 16-byte Lane Key | MULTIPATH.md#3.6 |

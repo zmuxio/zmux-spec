@@ -1101,10 +1101,11 @@ Section 6.2.2).
 
 ### 6.7 Peer-reported receive quality
 
-The transport parameter `zmux_peer_quality` (ID `0x0e078660`) has an
+The transport parameter `zmux_peer_quality` (ID `0x1e5eeece`) has an
 empty value and is validated under SPEC.md Section 5.2. Peer-reported
 receive quality is in use when both endpoints send the parameter and
-PIPE_ACK is in use.
+PIPE_ACK is in use. The parameter ID 0x0e078660, once a report with another
+entry layout, is retired: an unknown parameter.
 
 An endpoint MUST send PIPE_QUALITY only while the feature is in use, at
 most once per record, and on a non-held outbound direction allowed to
@@ -1129,37 +1130,53 @@ PIPE_QUALITY Frame {
   Type (i) = 0x0d869ed8,
   Batch Sequence (i),
   Entry Count (i),
-  PIPE_QUALITY Entry (..) ...,
+  Delivery Entry (..) ...,
+  Loss Count (i),
+  Loss Entry (..) ...,
 }
 
-PIPE_QUALITY Entry {
+Delivery Entry {
   Pipe ID (i),
   Interval (i),
   Report Delay (i),
   Delivered (i),
   Load (i),
-  Flags (i),
-  [Sent (i), Lost (i)],
+}
+
+Loss Entry {
+  Pipe ID (i),
+  Interval (i),
+  Delay (i),
+  Sent (i),
+  Lost (i),
 }
 ```
 
-The frame MUST fit in 8192 bytes including Type. Entry Count MUST be
-positive, and Pipe IDs MUST be strictly increasing. Batch Sequence is
-positive. It orders batches in the endpoint's session sending direction
+The frame MUST fit in 8192 bytes including Type. Either count can be zero,
+but not both. Within each table Pipe IDs MUST be strictly increasing and
+every Interval MUST be positive. The tables are independent: they can name
+different pipes, and the sender reports whatever either has. Batch Sequence
+is positive. It orders batches in the endpoint's session sending direction
 across all pipes. The sender MUST start at 1, increase the sequence without
 reuse or wrap, and leave at least one second between commitments of
 consecutive batches in that direction.
 
-**Samples.** Pipe ID identifies the report sender's outbound pipe. An
-entry reports a span of the pipe's delivery windows that no earlier
+When the room in a record does not hold every entry due, the sender leaves
+out those that do not fit, and they stay due. Entries of one table MUST NOT
+hold back those of the other. The sender fills the table of delivery entries
+first. After a report that left out an entry due, it SHOULD fill the two
+tables of the next report in the opposite order.
+
+**Samples.** Pipe ID identifies the report sender's outbound pipe. A
+delivery entry reports a span of the pipe's delivery windows that no earlier
 entry covered.
-Interval is the positive duration in microseconds, at most 1,000,000.
+Interval is the positive duration in microseconds.
 Report Delay is the elapsed time in microseconds from the end of that
 interval to commitment of the containing record, measured with the
 monotonic clock of Section 6.2. Delivered is the increase in the pipe's
 cumulative acknowledged position in zmux bytes over the interval
-(Section 2.5). Delay before commitment MUST leave the interval and its
-counts unchanged.
+(Section 2.5). Delay before commitment MUST leave the interval and
+Delivered unchanged.
 
 **Delivery windows.** A window opens at one advance of the pipe's
 cumulative acknowledged position and closes at a later advance. Its
@@ -1169,20 +1186,20 @@ less the entry's ACK Delay, at most the peer's `zmux_max_ack_delay`, on
 the sender's clock. When the PIPE_ACK frames of both advances carry ACK
 Time, the sender SHOULD time the window on the peer's clock instead, as
 the difference of ACK Time less ACK Delay, which leaves out the return
-trip of the acknowledgements. Let F be the smaller of the peer's
-`zmux_max_ack_delay` and 500 ms. Round trips of a pipe follow one
+trip of the acknowledgements. Let F be the peer's
+`zmux_max_ack_delay`. Round trips of a pipe follow one
 another, and each ends at the first advance past a byte sent after it
 began. A window closes at the first advance by which a whole round trip
 lies within it and the window has lasted at least F: a window opened at
 the end of a round trip waits for the next one to end, and one opened
 within a round trip waits for the following one.
-When a round trip outlasts the bound, the window instead closes at the
-first advance by which it has lasted 1 s less F. The closing
-advance opens the next window, so consecutive windows share a boundary.
-The sender MUST NOT report a window longer than 1 s or one that spans a
+A window that has lasted both 1 s and F closes at that advance without
+waiting for the round trip. Neither time is a bound: on a pipe whose
+position advances more rarely, the next advance closes the window,
+however long it has lasted. The closing advance opens the next window, so consecutive windows share a boundary.
+The sender MUST NOT report a window that spans a
 gap: it discards the open window when the pipe sends again after it had
-no unacknowledged ack-eliciting bytes, when the window would exceed 1 s,
-and when the attachments of the session change or the pipe's send
+no unacknowledged ack-eliciting bytes, and when the attachments of the session change or the pipe's send
 direction stalls. It opens no window while the pipe is not ACTIVE, and
 the advance that ends a stall closes no window. A session with a single
 pipe has no stall state: a pause of its carrier, such as the carrier's
@@ -1192,17 +1209,15 @@ The rate of an entry is Delivered divided by Interval; the sender does
 not smooth it.
 
 The sender evaluates the Load of a window once, over the whole window.
-An entry merges every window that continues it within the interval
-bound. The merged entry adds the durations and Delivered counts and takes
-the weakest Load. It includes summed loss only when both windows have
-compatible pairs from the same source and physical carrier counter
-generation. A window that would take the entry past 1 s, or that does
-not continue it, completes the entry and starts the next. A batch carries
-the pipe's completed entry when there is one, else its open entry. Batches
-are at least one second apart and carry one entry per pipe, so entries
-are samples rather than a complete account: an entry completed while an
-earlier completed one is still unreported replaces it, loss counts
-included. The sender MUST omit any interval with both zero Delivered and
+An entry merges every window that continues it while their total stays within
+1 s; a window longer than that is an entry of its own. The merged entry adds
+the durations and Delivered counts and takes the weakest Load. A window that
+would take the entry past 1 s, or that does not continue it, completes the
+entry and starts the next. A batch carries the pipe's completed entry when
+there is one, else its open entry. Batches are at least one second apart and
+carry one entry per pipe, so entries are samples rather than a complete
+account: an entry completed while an earlier completed one is still unreported
+replaces it. The sender MUST omit any interval with both zero Delivered and
 ApplicationLimited load.
 
 Load values in increasing order for merging are 0 Unknown, 1
@@ -1215,15 +1230,43 @@ pipe alone. The limit on the number of streams is not such a block, except
 while buffered data waits for a stream identifier. The receiver
 MUST use Load as reported and treat unrecognized values as Unknown.
 
-Flags bit 0 indicates the presence of both loss counts. All other bits
-MUST be zero. An omitted pair is unavailable. A present zero is a count.
-Sent of zero yields no loss rate. The sender MUST use one carrier or
-kernel counter source and interpretation for the session. It MUST omit
-counts unless a compatible counter pair covers the interval on the same
-physical carrier and counter generation and the receiving endpoint can
-identify the carrier scope from its existing binding. If a loss sample
-covers multiple pipes sharing a physical carrier, the sender MUST include
-the pair at most once for that carrier interval.
+**Loss.** A loss entry describes one physical carrier between two samples of
+its sent and lost counters: Sent and Lost are the increases of the counters,
+Interval is the positive time between the samples in microseconds, and Delay
+is the time in microseconds from the later sample to commitment of the
+containing record, measured with the clock of Report Delay. It is independent
+of delivery windows: a pipe whose traffic is too intermittent to close one
+still has its carrier's loss reported. A batch carries at most one loss entry
+for each physical carrier. Its Pipe ID is the lowest of the sender's current
+outbound pipes on that carrier. Lost of zero is a count. The sender MUST omit
+an entry whose Sent is zero.
+
+For each physical carrier the sender keeps a baseline, the sample its last
+committed report ended at; it starts as the first sample available when the
+carrier is attached. When it writes a report it compares the latest sample
+with the baseline:
+
+- Without a later sample, or with Sent unchanged, nothing is reported.
+- When the two samples belong to different counter generations, either lacks
+  the counters, or a counter decreased, the later sample becomes the baseline
+  and nothing is reported. A change of the carrier's counter source or of its
+  interpretation is a change of generation.
+- When Lost would exceed Sent, because the packets now declared lost were sent
+  before the baseline, nothing is reported and the baseline stays.
+- Otherwise the difference is reported, and the later sample becomes the
+  baseline once the report is committed, not before.
+
+A carrier shared by several pipes has one baseline in the session. The counter
+source and its interpretation belong to the carrier: each carrier is read from
+one source, in one interpretation, and carriers of one session MAY differ in
+both. Counts of different carriers are not comparable packet for packet, and
+the receiver MUST NOT add them up across carriers.
+
+The sender SHOULD refresh the sample of a pipe's carrier when it processes an
+acknowledgement of bytes of the pipe not acknowledged before, at most once per
+second for a carrier. A refresh needs no timer and no closed delivery window.
+It MUST NOT delay the session, and a report uses the latest completed sample.
+An idle session causes no refresh and sends no report.
 
 **Reception.** Frame decoding and negotiation errors follow SPEC.md
 Section 4.1. The receiver MUST process a negotiated PIPE_QUALITY under
@@ -1238,10 +1281,23 @@ that holds entries discarded under the cumulative delivery bound below. A
 PIPE_QUALITY received when the feature is not negotiated or PIPE_ACK is not
 in use is a frame-level error instead (SPEC.md Section 4.1).
 
-The receiver MUST ignore an entry if its Pipe ID identifies no current
-inbound attachment, its Lost exceeds Sent, or its Batch Sequence is no
-greater than the last accepted sequence for that attachment. It processes
-the other entries independently.
+The receiver MUST ignore an entry of either table if its Pipe ID identifies
+no current inbound attachment. It processes all other entries of both tables
+independently: ignoring or discarding an entry affects no other, not even the
+entry of the same pipe in the other table.
+
+The receiver places a loss interval on its clock like a delivery interval,
+from Delay in place of Report Delay, and attributes it to the physical
+carrier of the named inbound pipe, whichever of the carrier's pipes that is.
+If the receiver does not know which physical carrier that is, it MUST treat
+the pipe itself as the physical carrier here, shared with no other pipe.
+It MUST ignore a loss entry if its Lost exceeds Sent, or if the Batch Sequence
+is no greater than that of the last loss entry accepted for that physical
+carrier.
+
+The receiver MUST ignore a delivery entry if the Batch Sequence is no greater
+than that of the last delivery entry accepted for the attachment. The
+cumulative bound below applies to delivery entries only.
 
 For each inbound attachment, the receiver compares the sum of accepted
 Delivered counts plus the current entry's Delivered with cumulative
@@ -1249,10 +1305,10 @@ received zmux bytes plus one margin. Received bytes count each completely
 processed record's position increment once across the pipe's lanes
 (Sections 2.3 and 6.1). The margin is the locally configured session
 receive window width, independent of cumulative flow-control credit. The
-receiver MUST discard an entry whose attempted sum exceeds this bound,
+receiver MUST discard a delivery entry whose attempted sum exceeds this bound,
 preserving its accepted sum, last accepted sequence
-and previous observation. An otherwise accepted entry contributes to the
-sum even when its sample time is unavailable. Both totals and the last
+and previous observation. An otherwise accepted delivery entry contributes to
+the sum even when its sample time is unavailable. Both totals and the last
 accepted sequence belong to the attachment and are cleared on retirement or
 replacement by rejoin.
 

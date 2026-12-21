@@ -642,11 +642,12 @@ ignore them (QMux-02 Section 5.1).
 | zmux_ack_threshold | 0x2762c7e5 | MULTIPATH.md 3 |
 | zmux_pipe_ack | 0x34b47621 | MULTIPATH.md 3.5 |
 | zmux_ack_time | 0x3746be20 | MULTIPATH.md 6.2 |
-| zmux_peer_quality | 0x0e078660 | MULTIPATH.md 6.7 |
+| zmux_peer_quality | 0x1e5eeece | MULTIPATH.md 6.7 |
 | zmux_max_ack_delay | 0x17fa1ed6 | MULTIPATH.md 3 |
 | zmux_max_lanes | 0x27856ef0 | MULTIPATH.md 3.6 |
 | zmux_session_crypto | 0x026f24b5 | MULTIPATH.md 3.7 |
 | zmux_pipe_hold | 0x023f6bbd | retired, an unknown parameter (MULTIPATH.md Section 9.1) |
+| zmux_peer_quality_window_loss | 0x0e078660 | retired, an unknown parameter (MULTIPATH.md Section 6.7) |
 | zmux_resume | 0x0d5778ce | RESUME.md 3 |
 
 ### 5.5 Protocol family and features in use
@@ -762,10 +763,10 @@ is complete when it connects. This is the one gate on carrier input:
    as carrier early data is governed by Section 6.1.2.
 4. The server side of the carrier handshake (the endpoint that answers it,
    whatever its zmux role), on a bidirectional bootstrap carrier at a
-   listener that accepts new sessions, MUST send its own
+   listener supporting bootstrap, including while draining, MUST send its own
    QX_TRANSPORT_PARAMETERS at the earliest point at which the carrier, the
    adapter's underlying stack, lets it write and the handshake metadata its
-   session configuration depends on is known: after the ClientHello as TLS
+   parameter offer depends on is known: after the ClientHello as TLS
    1.3 or QUIC half-RTT data, after secure-carrier message 1 as message 2
    data (Profiles 1 and 3, when the server embeds them there,
    secure-carrier Section 6.3), and otherwise as the first bytes at completion.
@@ -789,8 +790,9 @@ is complete when it connects. This is the one gate on carrier input:
    first body bytes. A carrier the adapter refuses carries only the refusal
    status and no zmux bytes.
    Once a listener has sent its parameters on a carrier, the peer may treat
-   the session as established. If the listener then shuts down, or drops the
-   carrier before a session exists on it, it MUST first send
+   the session as established. If, after successful authentication, the
+   listener cancels setup before a session exists on the carrier without
+   another specified error, it MUST first send
    CONNECTION_CLOSE with NO_ERROR, within the linger and close bounds of
    Section 6.5, queued behind a first write that is still blocked, and then
    close the carrier; when the bound expires it closes the carrier.
@@ -803,9 +805,13 @@ is complete when it connects. This is the one gate on carrier input:
    dropped (refused, failed, unverified, or the listener closes). When it is
    dropped, waiting and later joins naming that Locator are refused at once.
    A pending Locator admits no pipe until confirmation.
-5. A handshake that fails before completion closes the carrier without
-   CONNECTION_CLOSE. No session exists for it: the endpoint reports a
-   handshake failure locally, as for the handshake timeout of Section 6.1 step 4.
+5. A failed carrier handshake, pending or denied admission, or incomplete
+   or failed authentication (including secure Finish, credential and proof
+   checks) MUST elicit no zmux bytes, even while draining. Only the early
+   parameters permitted by rule 4 may precede success. A handshake failure
+   closes the carrier without CONNECTION_CLOSE. No session exists for it.
+   The endpoint reports a handshake failure locally, as for the handshake
+   timeout of Section 6.1 step 4.
 
 So the core never processes parameters before the carrier is complete, and
 the exporter (MULTIPATH.md Section 10.2) is always readable by then. An extension
@@ -1391,16 +1397,17 @@ by the peer's application or stack, and are never inferred from delivery.
 
 ### 7.6 Release and state discard
 
-An endpoint discards a stream's state once both of the following hold:
+An endpoint MUST discard a stream's protocol state once both of the following
+conditions hold.
 
-1. every part of the stream is in a terminal state (sending part "Data Recvd"
-   or "Reset Recvd"; receiving part "Data Read" or "Reset Read"), and
-2. the local application has released the stream: it has closed or dropped
-   every handle to it, or it never accepted it and the session is closing.
+1. Each sending part has reached "Data Recvd" or "Reset Recvd" and each
+   receiving part has reached "Data Read" or "Reset Read". No transmission
+   or acknowledgement is still owed for the stream.
+2. The stream was opened locally, accepted by the application, or left
+   unaccepted when the session is closing.
 
-Until then the stream counts against the concurrency limit it was opened
-under (Section 8.5), and any data the application has not read, the stream's
-open information and the final status remain available to the application.
+Until then the stream counts against its concurrency limit (Section 8.5).
+Retaining an application handle does not postpone protocol state discard.
 
 A stream that the stack itself rejects (EXTENSIONS.md Section 3.4) is never
 offered to the application and needs no release: its state is discarded as
@@ -1533,8 +1540,8 @@ indivisible unit is the first STREAM frame of a stream with its preamble
 2. An endpoint MUST NOT return a stream's credit in MAX_STREAMS before that
    stream's state has been discarded. In particular, a stream that the peer
    opened and reset before the application accepted it still returns its
-   credit only after the application has accepted and released it, and an
-   endpoint MUST offer such streams through accept like any other. The only
+   credit only once Section 7.6 is satisfied. An endpoint MUST offer such
+   streams through accept like any other. The only
    streams that are never offered are those the stack rejects (Section 7.6).
 3. The **concurrency limit** of a stream type is the number of concurrent
    peer streams of that type the endpoint currently commits to. It MUST NOT
@@ -1766,8 +1773,12 @@ FLOW_CONTROL_ERROR, STREAM_LIMIT_ERROR, STREAM_STATE_ERROR, FINAL_SIZE_ERROR,
 FRAME_ENCODING_ERROR, TRANSPORT_PARAMETER_ERROR, PROTOCOL_VIOLATION and
 NO_VIABLE_PATH. A listener that refuses an otherwise valid new session
 for policy reasons (Section 14.2) MUST send CONNECTION_CLOSE with
-CONNECTION_REFUSED after its own QX_TRANSPORT_PARAMETERS. For a split
-bootstrap, this refusal is sent only after pairing (Section 6.1.1).
+CONNECTION_REFUSED after its own QX_TRANSPORT_PARAMETERS. It MUST
+send the parameters exactly once, using any earlier offer (including
+parameters in secure message 2) or sending a standalone record before
+the close. It MUST NOT send a policy reason before recognizing a new
+session. For a split bootstrap, this refusal is sent only after pairing
+(Section 6.1.1).
 If the listener supplies a policy reason, it MUST send it in the Reason
 Phrase, subject to Section 4.3. zmux adds:
 

@@ -215,8 +215,8 @@ def PIPE_ACK(*entries, ack_time=None):
     return f
 
 
-def PIPE_QUALITY(batch_sequence, *entries):
-    return dict(type="PIPE_QUALITY", batch_sequence=batch_sequence, entries=list(entries))
+def PIPE_QUALITY(batch_sequence, *entries, losses=()):
+    return dict(type="PIPE_QUALITY", batch_sequence=batch_sequence, entries=list(entries), losses=list(losses))
 
 
 def PIPE_LANE(pipe, lane, key=LOCAL_LANE_KEY):

@@ -852,8 +852,8 @@ def core_flow():
     t.send(0, [STREAM(2, EMPTY_PRE + b"early", fin=True)])
     t.is_open()
     t.api("accept_uni", bind="u", expect={"stream": 2})
-    t.api("read", stream="u", max=10, expect={"data": b"early", "fin": True})
     t.no_frames(0, ["MAX_STREAMS"])
+    t.api("read", stream="u", max=10, expect={"data": b"early", "fin": True})
     out.append(t)
 
     t = Trace("core.flow.uni_credit_explicit_zero",
@@ -1000,23 +1000,22 @@ def core_flow():
     out.append(t)
 
     t = Trace("core.flow.stream_credit_after_release",
-              "Stream credit returns only after the application releases streams",
+              "Reading the end returns stream credit even with handles retained",
               ["SPEC.md#8.5"])
     t.handshake(peer_small())
     t.send(0, [STREAM(i, EMPTY_PRE + b"q", fin=True) for i in (0, 4, 8, 12)])
     for i in (0, 4, 8, 12):
         t.api("accept_bidi", bind=f"s{i}", expect={"stream": i})
-        t.api("read", stream=f"s{i}", max=10, expect={"data": b"q", "fin": True})
         t.api("finish", stream=f"s{i}", expect={"ok": True})
     t.frames(0, *[STREAM(i, b"", fin=True) for i in (0, 4, 8, 12)], match="unordered")
     t.no_frames(0, ["MAX_STREAMS"])
-    t.api("release", stream="s0", expect={"ok": True})
-    t.api("release", stream="s4", expect={"ok": True})
+    for i in (0, 4):
+        t.api("read", stream=f"s{i}", max=10, expect={"data": b"q", "fin": True})
     t.frames(0, MAX_STREAMS(6))
     out.append(t)
 
     t = Trace("core.flow.reset_before_accept_keeps_credit",
-              "A stream reset before accept keeps its credit until the application releases it",
+              "A stream reset before accept keeps its credit until the application reads its reliable prefix and reset",
               ["SPEC.md#8.5"], findings=["D-F04"])
     t.handshake(peer_small())
     recs = []
@@ -1031,10 +1030,10 @@ def core_flow():
         t.api("accept_bidi", bind=f"s{i}", expect={"stream": i, "open_info": b"t"})
         t.api("read", stream=f"s{i}", max=10, expect={"data": b"abc"})
         t.api("read", stream=f"s{i}", max=10, expect=err("stream_reset", code=9, remote=True))
-    t.no_frames(0, ["MAX_STREAMS"])
+    t.frames(0, MAX_STREAMS(6))
     t.api("release", stream="s0", expect={"ok": True})
     t.api("release", stream="s4", expect={"ok": True})
-    t.frames(0, MAX_STREAMS(6))
+    t.no_frames(0, ["MAX_STREAMS"])
     out.append(t)
 
     t = Trace("core.flow.rapid_reset_bounded",
@@ -1599,11 +1598,12 @@ def ext_goaway():
     t.send(0, [STREAM(i, EMPTY_PRE + b"q", fin=True) for i in (0, 4)])
     for i in (0, 4):
         t.api("accept_bidi", bind=f"s{i}", expect={"stream": i})
-        t.api("read", stream=f"s{i}", max=10, expect={"data": b"q", "fin": True})
         t.api("finish", stream=f"s{i}", expect={"ok": True})
     t.frames(0, STREAM(0, b"", fin=True), STREAM(4, b"", fin=True), match="unordered")
     t.api("shutdown", code=0, expect={"ok": True})
     t.frames(0, GOAWAY(4, 4, 0), PING(0))
+    for i in (0, 4):
+        t.api("read", stream=f"s{i}", max=10, expect={"data": b"q", "fin": True})
     t.api("release", stream="s0", expect={"ok": True})
     t.api("release", stream="s4", expect={"ok": True})
     t.no_frames(0, ["MAX_STREAMS"])
@@ -5794,7 +5794,7 @@ def multipath_quality():
     local_enabled = {"config": {"peer_quality": True}, "tp": {"zmux_peer_quality": None}}
     peer_enabled = peer_mp(zmux_peer_quality=None)
     report = PIPE_QUALITY(1, dict(pipe=0, interval_us=25000, report_delay_us=0,
-                                  delivered=0, load=0, flags=0))
+                                  delivered=0, load=0))
     ack = PIPE_ACK((0, 0, 0))
 
     def quality_trace(name, title, profile="zmux-mp", overrides=local_enabled, local_role="responder"):
@@ -5857,9 +5857,15 @@ def multipath_quality():
 
     t = quality_trace("entry_discard", "Invalid entries leave the accompanying ACK and session usable")
     mp_handshake(t, peer=peer_enabled, features=MP_FEATURES + ["peer_quality"])
-    bad_loss = dict(report["entries"][0], flags=1, sent=10, lost=11)
+    bad_loss = dict(pipe=0, interval_us=1000000, delay_us=0, sent=10, lost=11)
     unknown_pipe = dict(report["entries"][0], pipe=5)
-    t.send(0, [ack, PIPE_QUALITY(1, bad_loss, unknown_pipe), PIPE_PING()])
+    t.send(0, [ack, PIPE_QUALITY(1, unknown_pipe, losses=[bad_loss]), PIPE_PING()])
+    t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
+    t.is_open()
+
+    t = quality_trace("loss_only", "A report can carry loss entries alone")
+    mp_handshake(t, peer=peer_enabled, features=MP_FEATURES + ["peer_quality"])
+    t.send(0, [ack, PIPE_QUALITY(1, losses=[dict(bad_loss, lost=1)]), PIPE_PING()])
     t.frames(0, PIPE_ACK((0, t.peer_sent[0], "*")))
     t.is_open()
 
