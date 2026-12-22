@@ -1483,19 +1483,27 @@ suspect or failed pipe beyond the acknowledged position:
 | SESSION_EPOCH | an offer: the same bytes until the answer arrives; an answer: the same bytes until it is acknowledged (Section 10.7) |
 | PIPE_ACK, PIPE_QUALITY, PIPE_PING, PADDING, QX_PING, DATAGRAM, DATAGRAM_ACK, QX_TRANSPORT_PARAMETERS, CONNECTION_CLOSE | nothing |
 
- Information sent on a pipe is reinjected from
-that pipe at most once: a pipe that is suspect and later fails does not
-reinject it again, and for frames that carry a current value (limits,
-watermarks, status) only the latest value per scope is re-sent. A copy that
-is itself lost with the pipe that carried it is reinjected from that pipe in
-turn. If the suspect pipe recovers, copies already re-sent are harmless
-duplicates; queued reinjections that are now acknowledged are dropped.
+The sender MUST reinject each piece of information from a given pipe at
+most once. Only a copy handed to an adapter counts. Apply this rule to
+each STREAM byte and to the FIN independently, even when re-chunking
+splits a frame. For limits, watermarks and status, only the latest value
+per scope is re-sent. The periodic SESSION_EPOCH transmissions required
+by Section 10.7 follow their own schedule and completion rules.
 
-Reinjected information goes only on usable pipes (Section 11), so not on a
-held pipe. If no other usable outbound pipe exists, reinjected information waits for a
-new pipe (and the session may become SUSPENDED, RESUME.md Section 4); when the
-suspect pipe recovers first, the queued reinjections it acknowledges are
-dropped.
+Reinjection MUST use a usable outbound pipe (Section 11) and MUST NOT send
+information on a pipe that still carries it. A second transmission on the
+same ordered carrier cannot overtake the first. If no other usable pipe
+exists, the information waits. The session may become SUSPENDED
+(RESUME.md Section 4).
+
+The sender MUST discard queued reinjections covered by an acknowledgement
+or by a transmission still outstanding on a pipe that recovers or becomes
+usable again. This includes the unsent remainder of a partially re-sent
+range. Copies already handed to other adapters remain in flight. A later
+suspicion or failure MUST leave each still required, unacknowledged range,
+FIN or control value eligible for reinjection unless another surviving
+transmission covers it. If that copy is itself lost, the same rule applies
+to its carrier.
 
 ### 7.5 No retransmission timers
 
